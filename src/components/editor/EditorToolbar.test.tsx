@@ -84,6 +84,19 @@ describe("EditorToolbar — add element actions", () => {
 
     expect(screen.getByText("Intro")).toBeInTheDocument();
   });
+
+  it("renders a back-to-projects link pointing to / without mutating or saving the project", () => {
+    const repository = createMemoryProjectRepository();
+    const putSpy = vi.spyOn(repository, "put");
+    const project = createProject({ name: "Unsaved work" });
+    useProjectStore.setState({ project });
+    render(<EditorToolbar repository={repository} />);
+
+    const link = screen.getByRole("link", { name: "Back to projects" });
+    expect(link).toHaveAttribute("href", "/");
+    expect(putSpy).not.toHaveBeenCalled();
+    expect(useProjectStore.getState().project).toBe(project);
+  });
 });
 
 describe("EditorToolbar — save project (T14)", () => {

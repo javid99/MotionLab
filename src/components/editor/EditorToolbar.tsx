@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useEditorStore } from "@/editor/editorStore";
 import { useProjectStore } from "@/editor/projectStore";
 import {
@@ -97,6 +98,13 @@ export default function EditorToolbar({
   return (
     <header className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-neutral-800 bg-neutral-900 px-4 py-2">
       <div className="flex items-center gap-2">
+        <Link
+          href="/"
+          aria-label="Back to projects"
+          className="rounded-md border border-neutral-700 px-2 py-1 text-xs font-medium text-neutral-200 hover:bg-neutral-800 focus:outline-none focus-visible:ring-1 focus-visible:ring-sky-400"
+        >
+          Projects
+        </Link>
         <LogoMark />
         <span className="text-sm font-semibold tracking-tight text-neutral-100">
           MotionLab

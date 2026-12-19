@@ -337,3 +337,57 @@ describe("CanvasPlaceholder — animation preview", () => {
     expect(element.transform.x).toBe(100);
   });
 });
+
+describe("CanvasPlaceholder — viewport scroll & selection overlay transforms", () => {
+  it("uses mx-auto shrink-0 without flex justify-center on the scroll container", () => {
+    const project = makeProject();
+    resetStores(project);
+    render(<CanvasPlaceholder />);
+
+    const scrollContainer = screen.getByTestId("canvas-scroll-container");
+    expect(scrollContainer.className).not.toContain("justify-center");
+    expect(scrollContainer.className).toContain("overflow-auto");
+    expect(surface().className).toContain("mx-auto");
+    expect(surface().className).toContain("shrink-0");
+  });
+
+  it("matches the rendered element transform on the selection overlay for rotated, scaled, and combined transforms", () => {
+    const cases = [
+      { rotation: 0, scaleX: 1, scaleY: 1 },
+      { rotation: 45, scaleX: 1, scaleY: 1 },
+      { rotation: 0, scaleX: 2, scaleY: 1.5 },
+      { rotation: 30, scaleX: 1.5, scaleY: 0.5 },
+    ];
+
+    for (const transformCase of cases) {
+      const rect = createElement("rect", {
+        width: 120,
+        height: 80,
+        transform: {
+          x: 200,
+          y: 150,
+          ...transformCase,
+        },
+      });
+      const project = createProject({ elements: [rect] });
+      resetStores(project);
+      useEditorStore.setState({ selectedElementId: rect.id });
+      const { unmount } = render(<CanvasPlaceholder />);
+
+      const renderedTransform = elementNode(rect.id).getAttribute("transform");
+      const overlayGroup = screen.getByTestId("selection-overlay-group");
+      expect(overlayGroup.getAttribute("transform")).toBe(renderedTransform);
+
+      const selectionBox = screen.getByTestId("selection-box");
+      expect(selectionBox.getAttribute("x")).toBe("0");
+      expect(selectionBox.getAttribute("y")).toBe("0");
+      expect(selectionBox.getAttribute("width")).toBe("120");
+      expect(selectionBox.getAttribute("height")).toBe("80");
+
+      const handle = document.querySelector(`[data-resize-handle="${rect.id}"]`);
+      expect(handle?.getAttribute("x")).toBe("116");
+      expect(handle?.getAttribute("y")).toBe("76");
+      unmount();
+    }
+  });
+});

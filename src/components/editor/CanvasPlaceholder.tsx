@@ -6,6 +6,7 @@ import { useProjectStore } from "@/editor/projectStore";
 import { evaluate } from "@/engine/evaluator";
 import { screenToScene, type Point } from "@/lib/coords";
 import {
+  composeElementTransform,
   getElementSize,
   TEXT_HEIGHT_FACTOR,
   type Size,
@@ -260,7 +261,10 @@ export default function CanvasPlaceholder() {
           backgroundSize: "24px 24px",
         }}
       />
-      <div className="relative flex flex-1 items-start justify-center overflow-auto p-6">
+      <div
+        data-testid="canvas-scroll-container"
+        className="relative flex flex-1 items-start overflow-auto p-6"
+      >
         {project.elements.length === 0 ? (
           <div className="m-auto text-center">
             <p className="text-sm font-medium text-neutral-400">Canvas</p>
@@ -273,7 +277,7 @@ export default function CanvasPlaceholder() {
           <div
             ref={surfaceRef}
             data-testid="canvas-surface"
-            className="relative [&>svg]:block"
+            className="relative mx-auto shrink-0 [&>svg]:block"
             style={{ width: canvasWidth, height: canvasHeight }}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
@@ -288,32 +292,33 @@ export default function CanvasPlaceholder() {
                 height={canvasHeight}
                 viewBox={`0 0 ${canvasWidth} ${canvasHeight}`}
               >
-                <rect
-                  x={selectedSceneElement.transform.x}
-                  y={selectedSceneElement.transform.y}
-                  width={selectedSize.width}
-                  height={selectedSize.height}
-                  fill="none"
-                  stroke="#38bdf8"
-                  strokeWidth={1.5}
-                />
-                <rect
-                  x={
-                    selectedSceneElement.transform.x +
-                    selectedSize.width -
-                    4
-                  }
-                  y={
-                    selectedSceneElement.transform.y +
-                    selectedSize.height -
-                    4
-                  }
-                  width={8}
-                  height={8}
-                  fill="#38bdf8"
-                  className="pointer-events-auto cursor-nwse-resize"
-                  data-resize-handle={selectedDisplay.id}
-                />
+                <g
+                  data-testid="selection-overlay-group"
+                  transform={composeElementTransform(
+                    selectedSceneElement.transform,
+                    selectedSize,
+                  )}
+                >
+                  <rect
+                    data-testid="selection-box"
+                    x={0}
+                    y={0}
+                    width={selectedSize.width}
+                    height={selectedSize.height}
+                    fill="none"
+                    stroke="#38bdf8"
+                    strokeWidth={1.5}
+                  />
+                  <rect
+                    x={selectedSize.width - 4}
+                    y={selectedSize.height - 4}
+                    width={8}
+                    height={8}
+                    fill="#38bdf8"
+                    className="pointer-events-auto cursor-nwse-resize"
+                    data-resize-handle={selectedDisplay.id}
+                  />
+                </g>
               </svg>
             ) : null}
           </div>
