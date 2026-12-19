@@ -7,8 +7,10 @@ import { evaluate } from "@/engine/evaluator";
 import { screenToScene, type Point } from "@/lib/coords";
 import {
   composeElementTransform,
+  computeResizedGeometry,
   getElementSize,
   TEXT_HEIGHT_FACTOR,
+  type ResizedGeometry,
   type Size,
 } from "@/lib/elementTransform";
 import type {
@@ -44,6 +46,7 @@ interface ResizeDrag {
   id: string;
   startScene: Point;
   baseSize: Size;
+  baseTransform: Transform;
   currentScene: Point;
 }
 
@@ -60,17 +63,11 @@ function withGeometry(element: SceneElement, size: Size): SceneElement {
   }
 }
 
-function committedSize(drag: ResizeDrag): Size {
-  const width = drag.baseSize.width + (drag.currentScene.x - drag.startScene.x);
-  const height =
-    drag.baseSize.height + (drag.currentScene.y - drag.startScene.y);
-  // Guard against degenerate events producing non-finite geometry.
-  return {
-    width: Number.isFinite(width) ? Math.max(1, width) : drag.baseSize.width,
-    height: Number.isFinite(height)
-      ? Math.max(1, height)
-      : drag.baseSize.height,
-  };
+function committedResize(drag: ResizeDrag): ResizedGeometry {
+  return computeResizedGeometry(drag.baseSize, drag.baseTransform, {
+    x: drag.currentScene.x - drag.startScene.x,
+    y: drag.currentScene.y - drag.startScene.y,
+  });
 }
 
 export default function CanvasPlaceholder() {
@@ -87,7 +84,10 @@ export default function CanvasPlaceholder() {
   const canvasWidth = project.canvas.width;
   const canvasHeight = project.canvas.height;
 
-  const moveOverride =
+  const resizePreview =
+    drag?.kind === "resize" ? committedResize(drag) : undefined;
+
+  const transformOverride =
     drag?.kind === "move"
       ? {
           id: drag.id,
@@ -97,24 +97,33 @@ export default function CanvasPlaceholder() {
             y: drag.base.y + (drag.currentScene.y - drag.startScene.y),
           },
         }
-      : undefined;
+      : drag?.kind === "resize" && resizePreview
+        ? {
+            id: drag.id,
+            transform: {
+              ...drag.baseTransform,
+              x: resizePreview.x,
+              y: resizePreview.y,
+            },
+          }
+        : undefined;
 
   const displayProject: Project =
-    drag?.kind === "resize"
+    drag?.kind === "resize" && resizePreview
       ? {
           ...project,
           elements: project.elements.map((el) =>
-            el.id === drag.id ? withGeometry(el, committedSize(drag)) : el,
+            el.id === drag.id ? withGeometry(el, resizePreview.size) : el,
           ),
         }
       : project;
   const evaluatedScene = evaluate(displayProject, playheadMs);
-  const displayScene: EvaluatedScene = moveOverride
+  const displayScene: EvaluatedScene = transformOverride
     ? {
         ...evaluatedScene,
         elements: evaluatedScene.elements.map((el) =>
-          el.id === moveOverride.id
-            ? { ...el, transform: { ...moveOverride.transform } }
+          el.id === transformOverride.id
+            ? { ...el, transform: { ...transformOverride.transform } }
             : el,
         ),
       }
@@ -157,11 +166,17 @@ export default function CanvasPlaceholder() {
     if (resizeId) {
       const element = project.elements.find((el) => el.id === resizeId);
       if (element) {
+        const evaluated = evaluate(project, playheadMs).elements.find(
+          (el) => el.id === element.id,
+        );
         setDrag({
           kind: "resize",
           id: element.id,
           startScene: scenePoint,
           baseSize: getElementSize(element),
+          baseTransform: evaluated
+            ? { ...evaluated.transform }
+            : { ...element.transform },
           currentScene: scenePoint,
         });
         capturePointer(event);
@@ -220,25 +235,32 @@ export default function CanvasPlaceholder() {
         setAnimatableValue(drag.id, "y", drag.base.y + dy, timeMs);
       }
     } else {
-      const size = committedSize(drag);
+      const resized = committedResize(drag);
       const element = project.elements.find((el) => el.id === drag.id);
       if (element) {
+        const timeMs = Math.round(playheadMs);
+        if (resized.x !== drag.baseTransform.x) {
+          setAnimatableValue(element.id, "x", resized.x, timeMs);
+        }
+        if (resized.y !== drag.baseTransform.y) {
+          setAnimatableValue(element.id, "y", resized.y, timeMs);
+        }
         switch (element.type) {
           case "rect":
             updateElement(element.id, {
-              width: size.width,
-              height: size.height,
+              width: resized.size.width,
+              height: resized.size.height,
             });
             break;
           case "ellipse":
             updateElement(element.id, {
-              rx: size.width / 2,
-              ry: size.height / 2,
+              rx: resized.size.width / 2,
+              ry: resized.size.height / 2,
             });
             break;
           case "text":
             updateElement(element.id, {
-              fontSize: size.height / TEXT_HEIGHT_FACTOR,
+              fontSize: resized.size.height / TEXT_HEIGHT_FACTOR,
             });
             break;
         }

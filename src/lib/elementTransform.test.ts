@@ -3,6 +3,7 @@ import {
   TEXT_HEIGHT_FACTOR,
   TEXT_WIDTH_FACTOR,
   composeElementTransform,
+  computeResizedGeometry,
   getCssTransformOrigin,
   getElementCenter,
   getElementSize,
@@ -243,5 +244,157 @@ describe("CSS export matrix equivalence (ADR-008)", () => {
         );
       }
     }
+  });
+});
+
+describe("computeResizedGeometry", () => {
+  function sceneCorner(
+    transform: Transform,
+    size: { width: number; height: number },
+    localPoint: Point,
+  ): Point {
+    return applySvgTransformAttribute(
+      composeElementTransform(transform, size),
+      localPoint,
+    );
+  }
+
+  it("preserves existing behavior for an unrotated, unscaled element", () => {
+    const transform: Transform = {
+      x: 100,
+      y: 50,
+      rotation: 0,
+      scaleX: 1,
+      scaleY: 1,
+    };
+    const result = computeResizedGeometry(
+      { width: 100, height: 80 },
+      transform,
+      { x: 40, y: -20 },
+    );
+    expect(result).toEqual({
+      size: { width: 140, height: 60 },
+      x: 100,
+      y: 50,
+    });
+  });
+
+  it("projects scene deltas onto local axes for 45° and 90° rotations while pinning the opposite anchor", () => {
+    const baseSize = { width: 100, height: 80 };
+
+    // 90° clockwise: scene +Y is local +X, scene -X is local +Y.
+    const t90: Transform = { x: 200, y: 150, rotation: 90, scaleX: 1, scaleY: 1 };
+    const beforeAnchor90 = sceneCorner(t90, baseSize, { x: 0, y: 0 });
+    const beforeHandle90 = sceneCorner(t90, baseSize, {
+      x: baseSize.width,
+      y: baseSize.height,
+    });
+    const delta90 = { x: -10, y: 30 }; // localDx = 30, localDy = 10
+    const res90 = computeResizedGeometry(baseSize, t90, delta90);
+    expect(res90.size.width).toBeCloseTo(130, 9);
+    expect(res90.size.height).toBeCloseTo(90, 9);
+    const nextT90: Transform = { ...t90, x: res90.x, y: res90.y };
+    expectClose(sceneCorner(nextT90, res90.size, { x: 0, y: 0 }), beforeAnchor90);
+    expectClose(
+      sceneCorner(nextT90, res90.size, {
+        x: res90.size.width,
+        y: res90.size.height,
+      }),
+      { x: beforeHandle90.x + delta90.x, y: beforeHandle90.y + delta90.y },
+    );
+
+    // 45° clockwise: dragging along the 45° diagonal grows width only.
+    const t45: Transform = { x: 100, y: 100, rotation: 45, scaleX: 1, scaleY: 1 };
+    const beforeAnchor45 = sceneCorner(t45, baseSize, { x: 0, y: 0 });
+    const beforeHandle45 = sceneCorner(t45, baseSize, {
+      x: baseSize.width,
+      y: baseSize.height,
+    });
+    const d45 = 20 * Math.SQRT2;
+    const delta45 = { x: 20, y: 20 }; // localDx = d45, localDy = 0
+    const res45 = computeResizedGeometry(baseSize, t45, delta45);
+    expect(res45.size.width).toBeCloseTo(100 + d45, 9);
+    expect(res45.size.height).toBeCloseTo(80, 9);
+    const nextT45: Transform = { ...t45, x: res45.x, y: res45.y };
+    expectClose(sceneCorner(nextT45, res45.size, { x: 0, y: 0 }), beforeAnchor45);
+    expectClose(
+      sceneCorner(nextT45, res45.size, {
+        x: res45.size.width,
+        y: res45.size.height,
+      }),
+      { x: beforeHandle45.x + delta45.x, y: beforeHandle45.y + delta45.y },
+    );
+  });
+
+  it("accounts for non-uniform scaling and preserves the opposite anchor", () => {
+    const baseSize = { width: 100, height: 80 };
+    const t: Transform = { x: 50, y: 60, rotation: 0, scaleX: 2, scaleY: 0.5 };
+    const beforeAnchor = sceneCorner(t, baseSize, { x: 0, y: 0 });
+    const beforeHandle = sceneCorner(t, baseSize, {
+      x: baseSize.width,
+      y: baseSize.height,
+    });
+    const delta = { x: 40, y: 15 };
+    const res = computeResizedGeometry(baseSize, t, delta);
+    expect(res.size.width).toBeCloseTo(120, 9); // 100 + 40 / 2
+    expect(res.size.height).toBeCloseTo(110, 9); // 80 + 15 / 0.5
+    const nextT: Transform = { ...t, x: res.x, y: res.y };
+    expectClose(sceneCorner(nextT, res.size, { x: 0, y: 0 }), beforeAnchor);
+    expectClose(
+      sceneCorner(nextT, res.size, { x: res.size.width, y: res.size.height }),
+      { x: beforeHandle.x + delta.x, y: beforeHandle.y + delta.y },
+    );
+  });
+
+  it("handles combined rotation and non-uniform scaling", () => {
+    const baseSize = { width: 120, height: 60 };
+    const t: Transform = { x: 300, y: 200, rotation: 30, scaleX: 1.5, scaleY: 0.5 };
+    const beforeAnchor = sceneCorner(t, baseSize, { x: 0, y: 0 });
+    const beforeHandle = sceneCorner(t, baseSize, {
+      x: baseSize.width,
+      y: baseSize.height,
+    });
+    const delta = { x: 25, y: -15 };
+    const res = computeResizedGeometry(baseSize, t, delta);
+    const nextT: Transform = { ...t, x: res.x, y: res.y };
+    expectClose(sceneCorner(nextT, res.size, { x: 0, y: 0 }), beforeAnchor);
+    expectClose(
+      sceneCorner(nextT, res.size, { x: res.size.width, y: res.size.height }),
+      { x: beforeHandle.x + delta.x, y: beforeHandle.y + delta.y },
+    );
+  });
+
+  it("keeps a zero-scaled axis unchanged while resizing the other valid axis normally", () => {
+    const baseSize = { width: 100, height: 80 };
+    const tZeroX: Transform = {
+      x: 100,
+      y: 100,
+      rotation: 30,
+      scaleX: 0,
+      scaleY: 2,
+    };
+    const resZeroX = computeResizedGeometry(baseSize, tZeroX, { x: 20, y: 30 });
+    expect(resZeroX.size.width).toBe(100);
+    expect(Number.isFinite(resZeroX.size.height)).toBe(true);
+    expect(resZeroX.size.height).not.toBe(80);
+    const beforeAnchorX = sceneCorner(tZeroX, baseSize, { x: 0, y: 0 });
+    expectClose(
+      sceneCorner({ ...tZeroX, x: resZeroX.x, y: resZeroX.y }, resZeroX.size, {
+        x: 0,
+        y: 0,
+      }),
+      beforeAnchorX,
+    );
+
+    const tZeroY: Transform = {
+      x: 100,
+      y: 100,
+      rotation: 0,
+      scaleX: 2,
+      scaleY: 0,
+    };
+    const resZeroY = computeResizedGeometry(baseSize, tZeroY, { x: 40, y: 50 });
+    expect(resZeroY.size.width).toBe(120);
+    expect(resZeroY.size.height).toBe(80);
   });
 });

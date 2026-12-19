@@ -101,3 +101,63 @@ export function getCssTransformOrigin(element: SceneElement): Point {
   const size = getElementSize(element);
   return { x: size.width / 2, y: size.height / 2 };
 }
+
+export interface ResizedGeometry {
+  size: Size;
+  x: number;
+  y: number;
+}
+
+/**
+ * Projects a scene-space resize pointer delta into the element's local
+ * unscaled axes (undoing rotation and scale), clamps each valid axis to
+ * `minSize`, and adjusts `(x, y)` so the top-left opposite anchor stays
+ * fixed in scene space. Axes with zero (non-invertible) scale keep their
+ * original dimension unchanged.
+ */
+export function computeResizedGeometry(
+  baseSize: Size,
+  transform: Transform,
+  sceneDelta: Point,
+  minSize = 1,
+): ResizedGeometry {
+  const rad = (transform.rotation * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+
+  const localDx = sceneDelta.x * cos + sceneDelta.y * sin;
+  const localDy = -sceneDelta.x * sin + sceneDelta.y * cos;
+
+  const canScaleX =
+    Number.isFinite(transform.scaleX) && transform.scaleX !== 0;
+  const canScaleY =
+    Number.isFinite(transform.scaleY) && transform.scaleY !== 0;
+
+  const rawWidth = canScaleX
+    ? baseSize.width + localDx / transform.scaleX
+    : baseSize.width;
+  const rawHeight = canScaleY
+    ? baseSize.height + localDy / transform.scaleY
+    : baseSize.height;
+
+  const width = Number.isFinite(rawWidth)
+    ? Math.max(minSize, rawWidth)
+    : baseSize.width;
+  const height = Number.isFinite(rawHeight)
+    ? Math.max(minSize, rawHeight)
+    : baseSize.height;
+
+  const dw = width - baseSize.width;
+  const dh = height - baseSize.height;
+
+  const scaledHalfDw = (transform.scaleX * dw) / 2;
+  const scaledHalfDh = (transform.scaleY * dh) / 2;
+  const rotatedShiftX = scaledHalfDw * cos - scaledHalfDh * sin;
+  const rotatedShiftY = scaledHalfDw * sin + scaledHalfDh * cos;
+
+  return {
+    size: { width, height },
+    x: transform.x - dw / 2 + rotatedShiftX,
+    y: transform.y - dh / 2 + rotatedShiftY,
+  };
+}

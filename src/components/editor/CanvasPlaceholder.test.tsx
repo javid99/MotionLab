@@ -390,4 +390,61 @@ describe("CanvasPlaceholder — viewport scroll & selection overlay transforms",
       unmount();
     }
   });
+
+  it("resizes rotated and non-uniformly scaled elements in local axes and preserves snapshot invariance across multiple pointer moves", () => {
+    const rectA = createElement("rect", {
+      width: 100,
+      height: 80,
+      transform: { x: 200, y: 150, rotation: 30, scaleX: 1.5, scaleY: 0.5 },
+    });
+    const projectA = createProject({ elements: [rectA] });
+    resetStores(projectA);
+    useEditorStore.setState({ selectedElementId: rectA.id });
+    const viewA = render(<CanvasPlaceholder />);
+
+    // Single-step resize from (300, 200) -> (340, 225).
+    pointer(
+      "pointerdown",
+      document.querySelector(`[data-resize-handle="${rectA.id}"]`) as Element,
+      300,
+      200,
+    );
+    pointer("pointermove", surface(), 340, 225);
+    pointer("pointerup", surface(), 0, 0);
+    const singleStep = useProjectStore.getState().project.elements[0];
+    viewA.unmount();
+
+    // Multi-step resize with identical start and end points.
+    const rectB = createElement("rect", {
+      width: 100,
+      height: 80,
+      transform: { x: 200, y: 150, rotation: 30, scaleX: 1.5, scaleY: 0.5 },
+    });
+    const projectB = createProject({ elements: [rectB] });
+    resetStores(projectB);
+    useEditorStore.setState({ selectedElementId: rectB.id });
+    render(<CanvasPlaceholder />);
+
+    pointer(
+      "pointerdown",
+      document.querySelector(`[data-resize-handle="${rectB.id}"]`) as Element,
+      300,
+      200,
+    );
+    pointer("pointermove", surface(), 310, 205);
+    pointer("pointermove", surface(), 325, 212);
+    pointer("pointermove", surface(), 355, 240);
+    pointer("pointermove", surface(), 340, 225);
+    pointer("pointerup", surface(), 0, 0);
+
+    const multiStep = useProjectStore.getState().project.elements[0];
+    expect(multiStep.type).toBe("rect");
+    expect(singleStep.type).toBe("rect");
+    if (multiStep.type === "rect" && singleStep.type === "rect") {
+      expect(multiStep.width).toBeCloseTo(singleStep.width, 9);
+      expect(multiStep.height).toBeCloseTo(singleStep.height, 9);
+      expect(multiStep.transform.x).toBeCloseTo(singleStep.transform.x, 9);
+      expect(multiStep.transform.y).toBeCloseTo(singleStep.transform.y, 9);
+    }
+  });
 });
