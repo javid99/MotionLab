@@ -13,8 +13,8 @@
     "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
-    "@next/swc-win32-x64-msvc": "^16.4.0",
-    "next": "16.4.0",
+    "@next/swc-win32-x64-msvc": "16.5.3",
+    "next": "16.5.3",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "zustand": "^5.0.15"
@@ -29,7 +29,7 @@
     "@types/react-dom": "^19",
     "@vitejs/plugin-react": "^4",
     "eslint": "^9",
-    "eslint-config-next": "16.4.0",
+    "eslint-config-next": "16.5.3",
     "fake-indexeddb": "^6.2.6",
     "jsdom": "^26",
     "tailwindcss": "^4",
