@@ -2,6 +2,7 @@ import { create, type StoreApi, type UseBoundStore } from "zustand";
 import { createElement, createKeyframe, createProject } from "@/project/defaults";
 import type {
   AnimatableProperty,
+  Easing,
   EllipseElement,
   Keyframe,
   Project,
@@ -9,7 +10,7 @@ import type {
   SceneElement,
   TextElement,
 } from "@/project/model";
-import { ANIMATABLE_PROPERTIES } from "@/project/model";
+import { ANIMATABLE_PROPERTIES, EASINGS } from "@/project/model";
 
 /**
  * Union of per-type partial updates, excluding `keyframes`: track changes
@@ -40,6 +41,8 @@ const ALLOWED_UPDATE_KEYS: Record<SceneElement["type"], ReadonlySet<string>> = {
 const ANIMATABLE_PROPERTY_SET: ReadonlySet<string> = new Set(
   ANIMATABLE_PROPERTIES,
 );
+
+const EASING_SET: ReadonlySet<string> = new Set(EASINGS);
 
 function updateKeysOf(element: SceneElement): ReadonlySet<string> {
   return new Set(
@@ -88,6 +91,15 @@ export interface ProjectStoreState {
   addKeyframe: (elementId: string, keyframe: Keyframe) => boolean;
   /** Removes a keyframe; returns false (no change) for unknown ids. */
   removeKeyframe: (elementId: string, keyframeId: string) => boolean;
+  /**
+   * Updates the easing of an existing keyframe. Rejects (returns false, no
+   * change) for unknown element/keyframe ids or invalid easing values.
+   */
+  setKeyframeEasing: (
+    elementId: string,
+    keyframeId: string,
+    easing: Easing,
+  ) => boolean;
   /**
    * Moves a keyframe to a new integer `timeMs` within
    * `[0, project.durationMs]`, keeping the track sorted. Rejects (returns
@@ -351,6 +363,36 @@ export function createProjectStore(
       const nextElement: SceneElement = {
         ...element,
         keyframes: element.keyframes.filter((k) => k.id !== keyframeId),
+      };
+      set({
+        project: {
+          ...project,
+          elements: project.elements.map((el) =>
+            el.id === elementId ? nextElement : el,
+          ),
+          updatedAt: nowIso(),
+        },
+      });
+      return true;
+    },
+
+    setKeyframeEasing: (elementId, keyframeId, easing) => {
+      if (!EASING_SET.has(easing)) {
+        return false;
+      }
+      const { project } = get();
+      const element = project.elements.find((el) => el.id === elementId);
+      if (!element) {
+        return false;
+      }
+      if (!element.keyframes.some((k) => k.id === keyframeId)) {
+        return false;
+      }
+      const nextElement: SceneElement = {
+        ...element,
+        keyframes: element.keyframes.map((k) =>
+          k.id === keyframeId ? { ...k, easing } : k,
+        ),
       };
       set({
         project: {

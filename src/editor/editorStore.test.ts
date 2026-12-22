@@ -38,4 +38,18 @@ describe("editorStore", () => {
     const store = createEditorStore();
     expect("project" in store.getState()).toBe(false);
   });
+
+  it("manages transient selectedKeyframe state", () => {
+    const store = createEditorStore();
+    expect(store.getState().selectedKeyframe).toBeNull();
+
+    store.getState().selectKeyframe({ elementId: "el-1", keyframeId: "kf-1" });
+    expect(store.getState().selectedKeyframe).toEqual({
+      elementId: "el-1",
+      keyframeId: "kf-1",
+    });
+
+    store.getState().selectKeyframe(null);
+    expect(store.getState().selectedKeyframe).toBeNull();
+  });
 });

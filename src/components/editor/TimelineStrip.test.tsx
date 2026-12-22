@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import TimelineStrip from "./TimelineStrip";
 import { useEditorStore } from "@/editor/editorStore";
 import { useProjectStore } from "@/editor/projectStore";
+import { evaluate } from "@/engine/evaluator";
 import { createElement, createKeyframe, createProject } from "@/project/defaults";
 import { FakeScheduler } from "../../../tests/helpers/fakeScheduler";
-import type { Project } from "@/project/model";
+import { EASINGS, type Project } from "@/project/model";
 
 function makeProject(): Project {
   return createProject({
@@ -26,7 +27,11 @@ function makeProject(): Project {
 
 function resetStores(project: Project = makeProject()): void {
   useProjectStore.setState({ project });
-  useEditorStore.setState({ playheadMs: 0, selectedElementId: null });
+  useEditorStore.setState({
+    playheadMs: 0,
+    selectedElementId: null,
+    selectedKeyframe: null,
+  });
 }
 
 beforeEach(() => resetStores());
@@ -296,5 +301,191 @@ describe("TimelineStrip — keyframe editing", () => {
     pointer("pointerup", lane, 0);
 
     expect(useProjectStore.getState().project).toBe(before);
+  });
+});
+
+describe("TimelineStrip — keyframe selection & easing selector", () => {
+  it("selects a keyframe without changing its time when pointer movement is below threshold", () => {
+    const { container } = render(<TimelineStrip />);
+    mockLaneRects(container);
+    const diamond = container.querySelector(
+      '[data-testid^="keyframe-"]',
+    ) as HTMLElement;
+    const keyframeId = diamond.dataset.keyframeId as string;
+
+    // Click at 198 (2px off 200) and nudge 2px (< 4px threshold).
+    pointer("pointerdown", diamond, 198);
+    pointer("pointermove", diamond, 200);
+    pointer("pointerup", diamond, 200);
+
+    expect(useEditorStore.getState().selectedKeyframe).toEqual({
+      elementId: useProjectStore.getState().project.elements[0].id,
+      keyframeId,
+    });
+    expect(diamond.getAttribute("data-selected")).toBe("true");
+    const kf = useProjectStore
+      .getState()
+      .project.elements[0].keyframes.find((k) => k.id === keyframeId);
+    expect(kf?.timeMs).toBe(1000);
+  });
+
+  it("cancels an in-flight keyframe drag on pointercancel without committing", () => {
+    const { container } = render(<TimelineStrip />);
+    mockLaneRects(container);
+    const lane = xLane(container);
+    const diamond = container.querySelector(
+      '[data-testid^="keyframe-"]',
+    ) as HTMLElement;
+    const keyframeId = diamond.dataset.keyframeId as string;
+
+    pointer("pointerdown", diamond, 200);
+    pointer("pointermove", lane, 400);
+    fireEvent(lane, new MouseEvent("pointercancel", { bubbles: true }));
+
+    const kf = useProjectStore
+      .getState()
+      .project.elements[0].keyframes.find((k) => k.id === keyframeId);
+    expect(kf?.timeMs).toBe(1000);
+  });
+
+  it("displays and updates only the selected keyframe's easing using EASINGS", () => {
+    const { container } = render(<TimelineStrip />);
+    mockLaneRects(container);
+    expect(screen.queryByRole("combobox", { name: "Keyframe easing" })).toBeNull();
+
+    const diamonds = [
+      ...container.querySelectorAll("[data-keyframe-id]"),
+    ] as HTMLElement[];
+    const first = diamonds[0]; // x @ 1000 ms (not last in x track)
+    const second = diamonds[1]; // x @ 3000 ms (last in x track)
+    const third = diamonds[2]; // opacity @ 2000 ms
+
+    pointer("pointerdown", first, 200);
+    pointer("pointerup", first, 200);
+
+    const select = screen.getByRole("combobox", {
+      name: "Keyframe easing",
+    }) as HTMLSelectElement;
+    expect(select.value).toBe("linear");
+    expect([...select.options].map((o) => o.value)).toEqual([...EASINGS]);
+    expect(screen.queryByTestId("last-keyframe-hint")).toBeNull();
+
+    fireEvent.change(select, { target: { value: "ease-in" } });
+
+    const keyframes = useProjectStore.getState().project.elements[0].keyframes;
+    expect(
+      keyframes.find((k) => k.id === first.dataset.keyframeId)?.easing,
+    ).toBe("ease-in");
+    expect(
+      keyframes.find((k) => k.id === second.dataset.keyframeId)?.easing,
+    ).toBe("linear");
+    expect(
+      keyframes.find((k) => k.id === third.dataset.keyframeId)?.easing,
+    ).toBe("linear");
+  });
+
+  it("handles the last keyframe in a track consistently with an informational cue", () => {
+    const { container } = render(<TimelineStrip />);
+    mockLaneRects(container);
+    const diamonds = [
+      ...container.querySelectorAll("[data-keyframe-id]"),
+    ] as HTMLElement[];
+    const lastX = diamonds[1]; // x @ 3000 ms (last in x track)
+
+    pointer("pointerdown", lastX, 600);
+    pointer("pointerup", lastX, 600);
+
+    expect(screen.getByTestId("last-keyframe-hint")).toHaveTextContent(
+      "Last keyframe (no outgoing segment)",
+    );
+    const select = screen.getByRole("combobox", {
+      name: "Keyframe easing",
+    }) as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "ease-out" } });
+    expect(
+      useProjectStore
+        .getState()
+        .project.elements[0].keyframes.find(
+          (k) => k.id === lastX.dataset.keyframeId,
+        )?.easing,
+    ).toBe("ease-out");
+  });
+
+  it("clears stale selectedKeyframe when keyframe is removed, element is deleted, or project changes", () => {
+    const { container } = render(<TimelineStrip />);
+    mockLaneRects(container);
+    const element = useProjectStore.getState().project.elements[0];
+    const first = container.querySelector(
+      "[data-keyframe-id]",
+    ) as HTMLElement;
+    const kfId = first.dataset.keyframeId as string;
+
+    // 1. Remove keyframe externally.
+    pointer("pointerdown", first, 200);
+    pointer("pointerup", first, 200);
+    expect(useEditorStore.getState().selectedKeyframe).not.toBeNull();
+    act(() => {
+      useProjectStore.getState().removeKeyframe(element.id, kfId);
+    });
+    expect(useEditorStore.getState().selectedKeyframe).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Keyframe easing" })).toBeNull();
+
+    // 2. Delete owning element externally.
+    const remaining = container.querySelector(
+      "[data-keyframe-id]",
+    ) as HTMLElement;
+    pointer("pointerdown", remaining, 600);
+    pointer("pointerup", remaining, 600);
+    expect(useEditorStore.getState().selectedKeyframe).not.toBeNull();
+    act(() => {
+      useProjectStore.getState().removeElement(element.id);
+    });
+    expect(useEditorStore.getState().selectedKeyframe).toBeNull();
+
+    // 3. Load a different project.
+    const nextProject = makeProject();
+    act(() => {
+      useProjectStore.getState().setProject(nextProject);
+    });
+    const nextDiamond = container.querySelector(
+      "[data-keyframe-id]",
+    ) as HTMLElement;
+    pointer("pointerdown", nextDiamond, 200);
+    pointer("pointerup", nextDiamond, 200);
+    expect(useEditorStore.getState().selectedKeyframe).not.toBeNull();
+    act(() => {
+      useProjectStore.getState().setProject(createProject());
+    });
+    expect(useEditorStore.getState().selectedKeyframe).toBeNull();
+  });
+
+  it("reflects updated easing in animation evaluation during playback", () => {
+    const scheduler = new FakeScheduler();
+    const { container } = render(<TimelineStrip scheduler={scheduler} />);
+    mockLaneRects(container);
+    const first = container.querySelector(
+      "[data-keyframe-id]",
+    ) as HTMLElement;
+
+    // Segment is x: 10 (1000 ms) -> 30 (3000 ms). Midpoint at 2000 ms:
+    // linear = 20, ease-in ≈ 16.308.
+    pointer("pointerdown", first, 200);
+    pointer("pointerup", first, 200);
+    fireEvent.change(
+      screen.getByRole("combobox", { name: "Keyframe easing" }),
+      { target: { value: "ease-in" } },
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Play" }));
+    scheduler.advance(2000);
+
+    const playheadMs = useEditorStore.getState().playheadMs;
+    expect(playheadMs).toBe(2000);
+    const evaluated = evaluate(
+      useProjectStore.getState().project,
+      playheadMs,
+    ).elements[0];
+    expect(evaluated.transform.x).toBeLessThan(17);
+    expect(evaluated.transform.x).toBeGreaterThan(16);
   });
 });

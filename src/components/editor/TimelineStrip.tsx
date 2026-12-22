@@ -1,6 +1,11 @@
 "use client";
 
-import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import type { FrameScheduler } from "@/editor/playback";
 import { usePlayback } from "./usePlayback";
 import { useEditorStore } from "@/editor/editorStore";
@@ -14,7 +19,9 @@ import {
 import { createKeyframe } from "@/project/defaults";
 import {
   ANIMATABLE_PROPERTIES,
+  EASINGS,
   type AnimatableProperty,
+  type Easing,
 } from "@/project/model";
 
 /**
@@ -39,11 +46,16 @@ import {
  * so pointer events landed on the wrong panel.
  */
 
+const DRAG_THRESHOLD_PX = 4;
+
 interface KeyframeDrag {
   keyframeId: string;
   elementId: string;
   lane: HTMLElement;
+  startClientX: number;
+  initialFraction: number;
   fraction: number;
+  dragging: boolean;
 }
 
 function clamp01(value: number): number {
@@ -59,13 +71,41 @@ export default function TimelineStrip({
   const project = useProjectStore((s) => s.project);
   const addKeyframe = useProjectStore((s) => s.addKeyframe);
   const moveKeyframe = useProjectStore((s) => s.moveKeyframe);
+  const setKeyframeEasing = useProjectStore((s) => s.setKeyframeEasing);
   const playheadMs = useEditorStore((s) => s.playheadMs);
+  const selectedKeyframe = useEditorStore((s) => s.selectedKeyframe);
+  const selectKeyframe = useEditorStore((s) => s.selectKeyframe);
   const playback = usePlayback(scheduler);
   const scrubLaneRef = useRef<HTMLElement | null>(null);
   const [drag, setDrag] = useState<KeyframeDrag | null>(null);
 
   const duration = project.durationMs;
   const playheadFraction = timeToFraction(playheadMs, duration);
+
+  const resolvedSelection = (() => {
+    if (!selectedKeyframe) {
+      return null;
+    }
+    const element = project.elements.find(
+      (el) => el.id === selectedKeyframe.elementId,
+    );
+    const keyframe = element?.keyframes.find(
+      (k) => k.id === selectedKeyframe.keyframeId,
+    );
+    if (!element || !keyframe) {
+      return null;
+    }
+    const track = keyframesForProperty(element, keyframe.property);
+    const isLastInTrack =
+      track.length > 0 && track[track.length - 1].id === keyframe.id;
+    return { element, keyframe, isLastInTrack };
+  })();
+
+  useEffect(() => {
+    if (selectedKeyframe && !resolvedSelection) {
+      selectKeyframe(null);
+    }
+  }, [selectedKeyframe, resolvedSelection, selectKeyframe]);
 
   function laneTimeFromEvent(
     event: ReactPointerEvent,
@@ -93,13 +133,20 @@ export default function TimelineStrip({
     if (keyframeEl) {
       const lane = keyframeEl.closest<HTMLElement>("[data-lane]");
       if (lane) {
-        const rect = lane.getBoundingClientRect();
+        const keyframeId = keyframeEl.dataset.keyframeId as string;
+        const elementId = keyframeEl.dataset.elementId as string;
+        selectKeyframe({ elementId, keyframeId });
+        const owner = project.elements.find((el) => el.id === elementId);
+        const kf = owner?.keyframes.find((k) => k.id === keyframeId);
+        const initialFraction = kf ? timeToFraction(kf.timeMs, duration) : 0;
         setDrag({
-          keyframeId: keyframeEl.dataset.keyframeId as string,
-          elementId: keyframeEl.dataset.elementId as string,
+          keyframeId,
+          elementId,
           lane,
-          fraction:
-            rect.width > 0 ? clamp01((event.clientX - rect.left) / rect.width) : 0,
+          startClientX: event.clientX,
+          initialFraction,
+          fraction: initialFraction,
+          dragging: false,
         });
         capturePointer(event);
         return;
@@ -134,12 +181,18 @@ export default function TimelineStrip({
 
   function handlePointerMove(event: ReactPointerEvent<HTMLDivElement>): void {
     if (drag) {
+      if (
+        !drag.dragging &&
+        Math.abs(event.clientX - drag.startClientX) < DRAG_THRESHOLD_PX
+      ) {
+        return;
+      }
       const rect = drag.lane.getBoundingClientRect();
       const fraction =
         rect.width > 0
           ? clamp01((event.clientX - rect.left) / rect.width)
           : drag.fraction;
-      setDrag({ ...drag, fraction });
+      setDrag({ ...drag, dragging: true, fraction });
       return;
     }
     if (scrubLaneRef.current) {
@@ -149,14 +202,21 @@ export default function TimelineStrip({
 
   function handlePointerUp(): void {
     if (drag) {
-      moveKeyframe(
-        drag.elementId,
-        drag.keyframeId,
-        Math.round(fractionToTime(drag.fraction, duration)),
-      );
+      if (drag.dragging) {
+        moveKeyframe(
+          drag.elementId,
+          drag.keyframeId,
+          Math.round(fractionToTime(drag.fraction, duration)),
+        );
+      }
       setDrag(null);
       return;
     }
+    scrubLaneRef.current = null;
+  }
+
+  function handlePointerCancel(): void {
+    setDrag(null);
     scrubLaneRef.current = null;
   }
 
@@ -196,6 +256,46 @@ export default function TimelineStrip({
             Stop
           </button>
         </div>
+        {resolvedSelection ? (
+          <div
+            data-testid="keyframe-easing-control"
+            className="flex items-center gap-2"
+          >
+            <label
+              htmlFor="keyframe-easing"
+              className="text-xs font-medium text-neutral-400"
+            >
+              Easing
+            </label>
+            <select
+              id="keyframe-easing"
+              aria-label="Keyframe easing"
+              value={resolvedSelection.keyframe.easing}
+              onChange={(e) =>
+                setKeyframeEasing(
+                  resolvedSelection.element.id,
+                  resolvedSelection.keyframe.id,
+                  e.target.value as Easing,
+                )
+              }
+              className="rounded-md border border-neutral-700 bg-neutral-950 px-2 py-0.5 text-xs text-neutral-200 focus:border-sky-400 focus:outline-none"
+            >
+              {EASINGS.map((easing) => (
+                <option key={easing} value={easing}>
+                  {easing}
+                </option>
+              ))}
+            </select>
+            {resolvedSelection.isLastInTrack ? (
+              <span
+                data-testid="last-keyframe-hint"
+                className="text-[11px] text-neutral-500"
+              >
+                Last keyframe (no outgoing segment)
+              </span>
+            ) : null}
+          </div>
+        ) : null}
         <span
           data-testid="playhead-readout"
           className="ml-auto text-xs text-neutral-400"
@@ -224,6 +324,7 @@ export default function TimelineStrip({
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerCancel}
           >
             <div className="relative pb-2">
             <div className="flex border-b border-neutral-800">
@@ -268,8 +369,10 @@ export default function TimelineStrip({
                     >
                       {keyframesForProperty(element, property).map(
                         (keyframe) => {
+                          const isSelected =
+                            resolvedSelection?.keyframe.id === keyframe.id;
                           const fraction =
-                            drag?.keyframeId === keyframe.id
+                            drag?.dragging && drag.keyframeId === keyframe.id
                               ? drag.fraction
                               : timeToFraction(keyframe.timeMs, duration);
                           return (
@@ -277,8 +380,13 @@ export default function TimelineStrip({
                               key={keyframe.id}
                               data-keyframe-id={keyframe.id}
                               data-element-id={element.id}
+                              data-selected={isSelected ? "true" : "false"}
                               data-testid={`keyframe-${keyframe.id}`}
-                              className="absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rotate-45 bg-sky-400"
+                              className={`absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rotate-45 ${
+                                isSelected
+                                  ? "bg-amber-300 ring-2 ring-white"
+                                  : "bg-sky-400"
+                              }`}
                               style={{ left: `${fraction * 100}%` }}
                             />
                           );

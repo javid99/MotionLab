@@ -742,3 +742,61 @@ describe("projectStore — setAnimatableValue", () => {
     expect(store.getState().project).toBe(before);
   });
 });
+
+describe("projectStore — setKeyframeEasing", () => {
+  it("updates only the targeted keyframe's easing immutably", () => {
+    const { store, project } = makeStore();
+    const [rect, dot] = project.elements;
+    const kf1 = createKeyframe("x", 1000, 10, "linear");
+    const kf2 = createKeyframe("x", 3000, 30, "linear");
+    const kfOpacity = createKeyframe("opacity", 2000, 0.5, "ease-out");
+    store.getState().addKeyframe(rect.id, kf1);
+    store.getState().addKeyframe(rect.id, kf2);
+    store.getState().addKeyframe(rect.id, kfOpacity);
+    const before = store.getState().project;
+
+    const result = store
+      .getState()
+      .setKeyframeEasing(rect.id, kf1.id, "ease-in");
+
+    expect(result).toBe(true);
+    const after = store.getState().project;
+    expect(after).not.toBe(before);
+    expect(after.elements[1]).toBe(dot);
+    expect(after.elements[0].keyframes.find((k) => k.id === kf1.id)?.easing).toBe(
+      "ease-in",
+    );
+    expect(after.elements[0].keyframes.find((k) => k.id === kf2.id)?.easing).toBe(
+      "linear",
+    );
+    expect(
+      after.elements[0].keyframes.find((k) => k.id === kfOpacity.id)?.easing,
+    ).toBe("ease-out");
+    expect(after.updatedAt).toMatch(ISO_8601_REGEX);
+  });
+
+  it("rejects unknown ids and invalid easing values without mutating state", () => {
+    const { store, project } = makeStore();
+    const rectId = project.elements[0].id;
+    const kf = createKeyframe("x", 1000, 10, "linear");
+    store.getState().addKeyframe(rectId, kf);
+    const before = store.getState().project;
+
+    expect(
+      store.getState().setKeyframeEasing("no-such-el", kf.id, "ease-in"),
+    ).toBe(false);
+    expect(
+      store.getState().setKeyframeEasing(rectId, "no-such-kf", "ease-in"),
+    ).toBe(false);
+    expect(
+      store
+        .getState()
+        .setKeyframeEasing(
+          rectId,
+          kf.id,
+          "bounce" as unknown as Keyframe["easing"],
+        ),
+    ).toBe(false);
+    expect(store.getState().project).toBe(before);
+  });
+});
