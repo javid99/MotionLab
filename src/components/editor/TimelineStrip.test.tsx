@@ -627,3 +627,35 @@ describe("TimelineStrip — direct keyframe deletion", () => {
     expect(useProjectStore.getState().project).toBe(before);
   });
 });
+
+describe("TimelineStrip — ruler label alignment and right-edge spacing", () => {
+  it("anchors first and last ruler labels inside the ruler bounds and aligns playhead-overlay with pr-4", () => {
+    render(<TimelineStrip />);
+
+    const ruler = screen.getByTestId("time-ruler");
+    const ticks = [...ruler.querySelectorAll("span")];
+    expect(ticks.map((t) => t.textContent)).toEqual([
+      "0",
+      "1250",
+      "2500",
+      "3750",
+      "5000",
+    ]);
+
+    expect(ticks[0].className).toContain("translate-x-0");
+    expect(ticks[0].className).not.toContain("-translate-x-1/2");
+    for (const interior of ticks.slice(1, -1)) {
+      expect(interior.className).toContain("-translate-x-1/2");
+    }
+    expect(ticks[4].className).toContain("-translate-x-full");
+    expect(ticks[4].className).not.toContain("-translate-x-1/2");
+
+    expect(screen.getByTestId("timeline-tracks-container").className).toContain(
+      "pr-4",
+    );
+    expect(screen.getByTestId("playhead-overlay").className).toContain("right-4");
+    expect(screen.getByTestId("playhead-overlay").className).not.toContain(
+      "right-0",
+    );
+  });
+});

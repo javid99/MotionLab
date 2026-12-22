@@ -386,7 +386,7 @@ export default function TimelineStrip({
             onPointerCancel={handlePointerCancel}
             onKeyDown={handleTimelineKeyDown}
           >
-            <div className="relative pb-2">
+            <div data-testid="timeline-tracks-container" className="relative pb-2 pr-4">
             <div className="flex border-b border-neutral-800">
               <div className="w-20 shrink-0" />
               <div
@@ -395,15 +395,23 @@ export default function TimelineStrip({
                 aria-label="Time ruler"
                 className="relative h-6 flex-1 cursor-ew-resize border-l border-neutral-800"
               >
-                {[0, 0.25, 0.5, 0.75, 1].map((f) => (
-                  <span
-                    key={f}
-                    className="absolute top-1 -translate-x-1/2 text-[9px] text-neutral-500"
-                    style={{ left: `${f * 100}%` }}
-                  >
-                    {Math.round(fractionToTime(f, duration))}
-                  </span>
-                ))}
+                {[0, 0.25, 0.5, 0.75, 1].map((f) => {
+                  const translateClass =
+                    f === 0
+                      ? "translate-x-0"
+                      : f === 1
+                        ? "-translate-x-full"
+                        : "-translate-x-1/2";
+                  return (
+                    <span
+                      key={f}
+                      className={`absolute top-1 ${translateClass} text-[9px] text-neutral-500`}
+                      style={{ left: `${f * 100}%` }}
+                    >
+                      {Math.round(fractionToTime(f, duration))}
+                    </span>
+                  );
+                })}
               </div>
             </div>
 
@@ -474,7 +482,7 @@ export default function TimelineStrip({
               <div
                 aria-hidden="true"
                 data-testid="playhead-overlay"
-                className="pointer-events-none absolute bottom-0 left-20 right-0 top-0"
+                className="pointer-events-none absolute bottom-0 left-20 right-4 top-0"
               >
                 <div
                   data-testid="playhead-line"
