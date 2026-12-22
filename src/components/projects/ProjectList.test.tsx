@@ -313,3 +313,175 @@ describe("ProjectList — accessibility", () => {
     }
   });
 });
+
+function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+describe("ProjectList — async error handling & concurrency guards", () => {
+  it("keeps the existing project list visible when creation fails and supports dismissal", async () => {
+    const { repository } = makeSetup();
+    const existing = makeProject("Keep visible");
+    await seed(repository, [existing]);
+    const failing: ProjectRepository = {
+      ...repository,
+      put: () => Promise.reject(new Error("disk full")),
+    };
+    render(<ProjectList repository={failing} />);
+
+    expect(await screen.findByText("Keep visible")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+
+    const alert = await screen.findByTestId("projects-action-error");
+    expect(alert).toHaveTextContent("Failed to create project");
+    expect(alert).toHaveTextContent("disk full");
+    expect(screen.getByText("Keep visible")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss error" }));
+    expect(screen.queryByTestId("projects-action-error")).toBeNull();
+  });
+
+  it("handles rename failure by keeping the form open, preserving input, and re-enabling controls", async () => {
+    const { repository, verify } = makeSetup();
+    const project = makeProject("Original");
+    await seed(repository, [project]);
+    const failing: ProjectRepository = {
+      ...repository,
+      put: () => Promise.reject(new Error("write blocked")),
+    };
+    render(<ProjectList repository={failing} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Rename Original" }));
+    const input = screen.getByLabelText("Project name");
+    fireEvent.change(input, { target: { value: "Attempted name" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save name for Original" }));
+
+    const alert = await screen.findByTestId("projects-action-error");
+    expect(alert).toHaveTextContent("Failed to rename project");
+    expect(alert).toHaveTextContent("write blocked");
+
+    // Form stays open with entered text and controls re-enabled.
+    expect(screen.getByLabelText("Project name")).toHaveValue("Attempted name");
+    expect(
+      screen.getByRole("button", { name: "Save name for Original" }),
+    ).not.toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Cancel renaming Original" }),
+    ).not.toBeDisabled();
+    expect((await verify.get(project.id))?.name).toBe("Original");
+  });
+
+  it("handles duplicate failure without adding a copy and re-enables controls", async () => {
+    const { repository, verify } = makeSetup();
+    const project = makeProject("Source");
+    await seed(repository, [project]);
+    const failing: ProjectRepository = {
+      ...repository,
+      put: () => Promise.reject(new Error("copy failed")),
+    };
+    render(<ProjectList repository={failing} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Duplicate Source" }));
+
+    const alert = await screen.findByTestId("projects-action-error");
+    expect(alert).toHaveTextContent("Failed to duplicate project");
+    expect(alert).toHaveTextContent("copy failed");
+    expect(await verify.list()).toHaveLength(1);
+    expect(
+      screen.getByRole("button", { name: "Duplicate Source" }),
+    ).not.toBeDisabled();
+  });
+
+  it("handles delete failure without touching projectStore or removing the item", async () => {
+    const { repository, verify } = makeSetup();
+    const project = makeProject("Protected");
+    await seed(repository, [project]);
+    useProjectStore.setState({ project });
+    const failing: ProjectRepository = {
+      ...repository,
+      delete: () => Promise.reject(new Error("delete denied")),
+    };
+    render(<ProjectList repository={failing} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Delete Protected" }));
+
+    const alert = await screen.findByTestId("projects-action-error");
+    expect(alert).toHaveTextContent("Failed to delete project");
+    expect(alert).toHaveTextContent("delete denied");
+    expect(screen.getByText("Protected")).toBeInTheDocument();
+    expect(useProjectStore.getState().project.id).toBe(project.id);
+    expect(await verify.get(project.id)).not.toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Delete Protected" }),
+    ).not.toBeDisabled();
+  });
+
+  it("guards against rapid repeated clicks per project while allowing independent rows", async () => {
+    const { repository } = makeSetup();
+    const alpha = makeProject("Alpha");
+    const beta = makeProject("Beta");
+    await seed(repository, [alpha, beta]);
+
+    const pendingAlpha = deferred<void>();
+    const putSpy = vi.fn(async (p: Project) => {
+      if (p.name === "Alpha copy") {
+        await pendingAlpha.promise;
+      }
+      return repository.put(p);
+    });
+    const tracked: ProjectRepository = { ...repository, put: putSpy };
+    render(<ProjectList repository={tracked} />);
+
+    const dupAlpha = await screen.findByRole("button", {
+      name: "Duplicate Alpha",
+    });
+    const dupBeta = screen.getByRole("button", { name: "Duplicate Beta" });
+
+    // Rapid double click on Alpha before re-render.
+    fireEvent.click(dupAlpha);
+    fireEvent.click(dupAlpha);
+
+    expect(putSpy).toHaveBeenCalledTimes(1);
+    expect(dupAlpha).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Delete Alpha" })).toBeDisabled();
+    // Unrelated row Beta remains enabled and actionable.
+    expect(dupBeta).not.toBeDisabled();
+    fireEvent.click(dupBeta);
+    await screen.findByText("Beta copy");
+
+    pendingAlpha.resolve();
+    expect(await screen.findByText("Alpha copy")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Duplicate Alpha" }),
+    ).not.toBeDisabled();
+  });
+
+  it("clears a prior actionError when a subsequent action starts", async () => {
+    const { repository } = makeSetup();
+    const project = makeProject("Recover");
+    await seed(repository, [project]);
+    let failNext = true;
+    const flaky: ProjectRepository = {
+      ...repository,
+      put: (p) =>
+        failNext
+          ? Promise.reject(new Error("temporary failure"))
+          : repository.put(p),
+    };
+    render(<ProjectList repository={flaky} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Duplicate Recover" }));
+    expect(await screen.findByTestId("projects-action-error")).toBeInTheDocument();
+
+    failNext = false;
+    fireEvent.click(screen.getByRole("button", { name: "Duplicate Recover" }));
+    expect(await screen.findByText("Recover copy")).toBeInTheDocument();
+    expect(screen.queryByTestId("projects-action-error")).toBeNull();
+  });
+});
