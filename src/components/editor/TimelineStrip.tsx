@@ -4,6 +4,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import type { FrameScheduler } from "@/editor/playback";
@@ -62,6 +63,22 @@ function clamp01(value: number): number {
   return Math.min(1, Math.max(0, value));
 }
 
+function isEditableOrButtonTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  if (target.isContentEditable) {
+    return true;
+  }
+  const tag = target.tagName;
+  return (
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    tag === "BUTTON"
+  );
+}
+
 export default function TimelineStrip({
   scheduler,
 }: {
@@ -71,11 +88,13 @@ export default function TimelineStrip({
   const project = useProjectStore((s) => s.project);
   const addKeyframe = useProjectStore((s) => s.addKeyframe);
   const moveKeyframe = useProjectStore((s) => s.moveKeyframe);
+  const removeKeyframe = useProjectStore((s) => s.removeKeyframe);
   const setKeyframeEasing = useProjectStore((s) => s.setKeyframeEasing);
   const playheadMs = useEditorStore((s) => s.playheadMs);
   const selectedKeyframe = useEditorStore((s) => s.selectedKeyframe);
   const selectKeyframe = useEditorStore((s) => s.selectKeyframe);
   const playback = usePlayback(scheduler);
+  const timelineBodyRef = useRef<HTMLDivElement | null>(null);
   const scrubLaneRef = useRef<HTMLElement | null>(null);
   const [drag, setDrag] = useState<KeyframeDrag | null>(null);
 
@@ -139,6 +158,7 @@ export default function TimelineStrip({
         const owner = project.elements.find((el) => el.id === elementId);
         const kf = owner?.keyframes.find((k) => k.id === keyframeId);
         const initialFraction = kf ? timeToFraction(kf.timeMs, duration) : 0;
+        keyframeEl.focus();
         setDrag({
           keyframeId,
           elementId,
@@ -220,6 +240,34 @@ export default function TimelineStrip({
     scrubLaneRef.current = null;
   }
 
+  function deleteSelectedKeyframe(): void {
+    if (!resolvedSelection) {
+      return;
+    }
+    const removed = removeKeyframe(
+      resolvedSelection.element.id,
+      resolvedSelection.keyframe.id,
+    );
+    if (!removed) {
+      return;
+    }
+    selectKeyframe(null);
+    timelineBodyRef.current?.focus();
+  }
+
+  function handleTimelineKeyDown(
+    event: ReactKeyboardEvent<HTMLDivElement>,
+  ): void {
+    if (event.key !== "Delete" && event.key !== "Backspace") {
+      return;
+    }
+    if (!resolvedSelection || isEditableOrButtonTarget(event.target)) {
+      return;
+    }
+    event.preventDefault();
+    deleteSelectedKeyframe();
+  }
+
   return (
     <section aria-label="Timeline" className="flex max-h-[45dvh] min-h-0 flex-col">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-neutral-800 px-4 py-1.5">
@@ -294,6 +342,15 @@ export default function TimelineStrip({
                 Last keyframe (no outgoing segment)
               </span>
             ) : null}
+            <button
+              type="button"
+              aria-label="Delete selected keyframe"
+              data-testid="delete-keyframe-button"
+              onClick={deleteSelectedKeyframe}
+              className="rounded-md border border-red-900/60 px-2 py-0.5 text-xs font-medium text-red-400 hover:bg-red-950/40 focus:outline-none focus-visible:ring-1 focus-visible:ring-red-400"
+            >
+              Delete keyframe
+            </button>
           </div>
         ) : null}
         <span
@@ -319,12 +376,15 @@ export default function TimelineStrip({
             Properties add keyframes at the playhead.
           </p>
           <div
+            ref={timelineBodyRef}
+            tabIndex={-1}
             data-testid="timeline-body"
-            className="relative min-h-0 flex-1 overflow-y-auto"
+            className="relative min-h-0 flex-1 overflow-y-auto focus:outline-none"
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerCancel}
+            onKeyDown={handleTimelineKeyDown}
           >
             <div className="relative pb-2">
             <div className="flex border-b border-neutral-800">
@@ -378,11 +438,24 @@ export default function TimelineStrip({
                           return (
                             <div
                               key={keyframe.id}
+                              role="button"
+                              tabIndex={0}
+                              aria-label={`${element.name} ${property} keyframe at ${keyframe.timeMs} ms`}
+                              aria-pressed={isSelected}
                               data-keyframe-id={keyframe.id}
                               data-element-id={element.id}
                               data-selected={isSelected ? "true" : "false"}
                               data-testid={`keyframe-${keyframe.id}`}
-                              className={`absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rotate-45 ${
+                              onKeyDown={(event) => {
+                                if (event.key === "Enter" || event.key === " ") {
+                                  event.preventDefault();
+                                  selectKeyframe({
+                                    elementId: element.id,
+                                    keyframeId: keyframe.id,
+                                  });
+                                }
+                              }}
+                              className={`absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rotate-45 focus:outline-none focus-visible:ring-2 focus-visible:ring-white ${
                                 isSelected
                                   ? "bg-amber-300 ring-2 ring-white"
                                   : "bg-sky-400"

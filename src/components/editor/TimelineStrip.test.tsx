@@ -489,3 +489,141 @@ describe("TimelineStrip — keyframe selection & easing selector", () => {
     expect(evaluated.transform.x).toBeGreaterThan(16);
   });
 });
+
+describe("TimelineStrip — direct keyframe deletion", () => {
+  it("renders accessible keyframe diamonds with property and time in aria-label", () => {
+    const { container } = render(<TimelineStrip />);
+    const first = container.querySelector(
+      "[data-keyframe-id]",
+    ) as HTMLElement;
+
+    expect(first).toHaveAttribute("role", "button");
+    expect(first).toHaveAttribute("tabindex", "0");
+    expect(first).toHaveAttribute("aria-pressed", "false");
+    expect(first.getAttribute("aria-label")).toContain("x");
+    expect(first.getAttribute("aria-label")).toContain("1000 ms");
+  });
+
+  it("deletes the selected keyframe with Delete, clears selection, and focuses timeline-body", () => {
+    const { container } = render(<TimelineStrip />);
+    mockLaneRects(container);
+    const diamonds = [
+      ...container.querySelectorAll("[data-keyframe-id]"),
+    ] as HTMLElement[];
+    const first = diamonds[0];
+    const firstId = first.dataset.keyframeId as string;
+
+    pointer("pointerdown", first, 200);
+    pointer("pointerup", first, 200);
+    expect(document.activeElement).toBe(first);
+
+    fireEvent.keyDown(first, { key: "Delete" });
+
+    const remaining = useProjectStore.getState().project.elements[0].keyframes;
+    expect(remaining.some((k) => k.id === firstId)).toBe(false);
+    expect(remaining).toHaveLength(2);
+    expect(useProjectStore.getState().project.elements).toHaveLength(1);
+    expect(useEditorStore.getState().selectedKeyframe).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId("timeline-body"));
+
+    // Subsequent Delete on timeline-body does nothing.
+    fireEvent.keyDown(screen.getByTestId("timeline-body"), { key: "Delete" });
+    expect(useProjectStore.getState().project.elements[0].keyframes).toHaveLength(
+      2,
+    );
+  });
+
+  it("deletes the selected keyframe with Backspace", () => {
+    const { container } = render(<TimelineStrip />);
+    mockLaneRects(container);
+    const diamonds = [
+      ...container.querySelectorAll("[data-keyframe-id]"),
+    ] as HTMLElement[];
+    const second = diamonds[1];
+    const secondId = second.dataset.keyframeId as string;
+
+    pointer("pointerdown", second, 600);
+    pointer("pointerup", second, 600);
+    fireEvent.keyDown(second, { key: "Backspace" });
+
+    const remaining = useProjectStore.getState().project.elements[0].keyframes;
+    expect(remaining.some((k) => k.id === secondId)).toBe(false);
+    expect(remaining).toHaveLength(2);
+    expect(useEditorStore.getState().selectedKeyframe).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId("timeline-body"));
+  });
+
+  it("deletes the selected keyframe via the visible Delete keyframe button", () => {
+    const { container } = render(<TimelineStrip />);
+    mockLaneRects(container);
+    expect(screen.queryByTestId("delete-keyframe-button")).toBeNull();
+
+    const first = container.querySelector(
+      "[data-keyframe-id]",
+    ) as HTMLElement;
+    const firstId = first.dataset.keyframeId as string;
+
+    pointer("pointerdown", first, 200);
+    pointer("pointerup", first, 200);
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete selected keyframe" }));
+
+    const remaining = useProjectStore.getState().project.elements[0].keyframes;
+    expect(remaining.some((k) => k.id === firstId)).toBe(false);
+    expect(remaining).toHaveLength(2);
+    expect(useEditorStore.getState().selectedKeyframe).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId("timeline-body"));
+  });
+
+  it("does nothing on Delete or Backspace when no keyframe is selected", () => {
+    render(<TimelineStrip />);
+    const before = useProjectStore.getState().project;
+    const body = screen.getByTestId("timeline-body");
+
+    fireEvent.keyDown(body, { key: "Delete" });
+    fireEvent.keyDown(body, { key: "Backspace" });
+
+    expect(useProjectStore.getState().project).toBe(before);
+  });
+
+  it("does not delete a keyframe when focus is in an input, textarea, select, or contentEditable element", () => {
+    const { container } = render(
+      <div>
+        <input aria-label="Test input" />
+        <textarea aria-label="Test textarea" />
+        <div contentEditable suppressContentEditableWarning data-testid="editable-div">
+          hello
+        </div>
+        <TimelineStrip />
+      </div>,
+    );
+    mockLaneRects(container);
+    const first = container.querySelector(
+      "[data-keyframe-id]",
+    ) as HTMLElement;
+
+    pointer("pointerdown", first, 200);
+    pointer("pointerup", first, 200);
+    const before = useProjectStore.getState().project;
+
+    const select = screen.getByRole("combobox", { name: "Keyframe easing" });
+    for (const target of [
+      screen.getByLabelText("Test input"),
+      screen.getByLabelText("Test textarea"),
+      select,
+      screen.getByTestId("editable-div"),
+    ]) {
+      fireEvent.keyDown(target, { key: "Delete" });
+      fireEvent.keyDown(target, { key: "Backspace" });
+      expect(useProjectStore.getState().project).toBe(before);
+    }
+
+    // Even if a child inside timeline-body is contentEditable, guard blocks deletion.
+    const body = screen.getByTestId("timeline-body");
+    const nestedInput = document.createElement("input");
+    body.appendChild(nestedInput);
+    fireEvent.keyDown(nestedInput, { key: "Delete" });
+    fireEvent.keyDown(nestedInput, { key: "Backspace" });
+    expect(useProjectStore.getState().project).toBe(before);
+  });
+});
