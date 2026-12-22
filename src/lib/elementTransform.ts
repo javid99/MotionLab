@@ -102,6 +102,28 @@ export function getCssTransformOrigin(element: SceneElement): Point {
   return { x: size.width / 2, y: size.height / 2 };
 }
 
+/**
+ * Maps a local element-space point `(u, v)` into scene coordinates using the
+ * canonical transform `T(x + w/2, y + h/2) · R(rotation) · S(scaleX, scaleY) · T(-w/2, -h/2)`.
+ */
+export function transformLocalPoint(
+  transform: Transform,
+  size: Size,
+  localPoint: Point,
+): Point {
+  const cx = size.width / 2;
+  const cy = size.height / 2;
+  const sx = (localPoint.x - cx) * transform.scaleX;
+  const sy = (localPoint.y - cy) * transform.scaleY;
+  const rad = (transform.rotation * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  return {
+    x: transform.x + cx + sx * cos - sy * sin,
+    y: transform.y + cy + sx * sin + sy * cos,
+  };
+}
+
 export interface ResizedGeometry {
   size: Size;
   x: number;

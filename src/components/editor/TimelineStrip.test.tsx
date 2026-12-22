@@ -658,4 +658,23 @@ describe("TimelineStrip — ruler label alignment and right-edge spacing", () =>
       "right-0",
     );
   });
+
+  it("selects an element when clicking its Timeline row header without mutating playhead or project", () => {
+    useEditorStore.setState({ playheadMs: 1200, selectedElementId: null });
+    render(<TimelineStrip />);
+    const beforeProject = useProjectStore.getState().project;
+    const element = beforeProject.elements[0];
+
+    const rowButton = screen.getByRole("button", {
+      name: `Select element ${element.name}`,
+    });
+    expect(rowButton).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.click(rowButton);
+
+    expect(useEditorStore.getState().selectedElementId).toBe(element.id);
+    expect(rowButton).toHaveAttribute("aria-pressed", "true");
+    expect(useEditorStore.getState().playheadMs).toBe(1200);
+    expect(useProjectStore.getState().project).toBe(beforeProject);
+  });
 });

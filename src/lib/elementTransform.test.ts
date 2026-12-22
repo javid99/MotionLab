@@ -7,6 +7,7 @@ import {
   getCssTransformOrigin,
   getElementCenter,
   getElementSize,
+  transformLocalPoint,
 } from "./elementTransform";
 import { createElement } from "@/project/defaults";
 import type { Point } from "@/lib/coords";
@@ -396,5 +397,35 @@ describe("computeResizedGeometry", () => {
     const resZeroY = computeResizedGeometry(baseSize, tZeroY, { x: 40, y: 50 });
     expect(resZeroY.size.width).toBe(120);
     expect(resZeroY.size.height).toBe(80);
+  });
+});
+
+describe("transformLocalPoint", () => {
+  it("matches the canonical SVG transform across normal, rotated, scaled, combined, and zero-scale cases", () => {
+    const size = { width: 120, height: 80 };
+    const localPoints: Point[] = [
+      { x: 0, y: 0 },
+      { x: size.width, y: size.height },
+      { x: size.width / 2, y: size.height / 2 },
+      { x: 25, y: 60 },
+    ];
+    const cases: Transform[] = [
+      { x: 100, y: 50, rotation: 0, scaleX: 1, scaleY: 1 },
+      { x: 100, y: 50, rotation: 45, scaleX: 1, scaleY: 1 },
+      { x: 100, y: 50, rotation: 0, scaleX: 2, scaleY: 0.5 },
+      { x: 200, y: 150, rotation: 30, scaleX: 1.5, scaleY: 0.5 },
+      { x: 100, y: 50, rotation: 25, scaleX: 0, scaleY: 1.5 },
+      { x: 100, y: 50, rotation: -15, scaleX: 2, scaleY: 0 },
+    ];
+
+    for (const transform of cases) {
+      const attr = composeElementTransform(transform, size);
+      for (const localPoint of localPoints) {
+        const mapped = transformLocalPoint(transform, size, localPoint);
+        expect(Number.isFinite(mapped.x)).toBe(true);
+        expect(Number.isFinite(mapped.y)).toBe(true);
+        expectClose(mapped, applySvgTransformAttribute(attr, localPoint));
+      }
+    }
   });
 });

@@ -91,6 +91,8 @@ export default function TimelineStrip({
   const removeKeyframe = useProjectStore((s) => s.removeKeyframe);
   const setKeyframeEasing = useProjectStore((s) => s.setKeyframeEasing);
   const playheadMs = useEditorStore((s) => s.playheadMs);
+  const selectedElementId = useEditorStore((s) => s.selectedElementId);
+  const select = useEditorStore((s) => s.select);
   const selectedKeyframe = useEditorStore((s) => s.selectedKeyframe);
   const selectKeyframe = useEditorStore((s) => s.selectKeyframe);
   const playback = usePlayback(scheduler);
@@ -420,8 +422,20 @@ export default function TimelineStrip({
                 key={element.id}
                 className="border-b border-neutral-800/60 pb-1"
               >
-                <div className="px-2 py-0.5 text-[10px] font-medium text-neutral-400">
-                  {element.name}
+                <div className="px-2 py-0.5">
+                  <button
+                    type="button"
+                    aria-label={`Select element ${element.name}`}
+                    aria-pressed={selectedElementId === element.id}
+                    onClick={() => select(element.id)}
+                    className={`rounded px-1 py-0.5 text-[10px] font-medium focus:outline-none focus-visible:ring-1 focus-visible:ring-sky-400 ${
+                      selectedElementId === element.id
+                        ? "bg-sky-950/60 text-sky-300"
+                        : "text-neutral-400 hover:text-neutral-200"
+                    }`}
+                  >
+                    {element.name}
+                  </button>
                 </div>
                 {ANIMATABLE_PROPERTIES.map((property) => (
                   <div key={property} className="flex items-stretch">

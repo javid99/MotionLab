@@ -1,6 +1,12 @@
 "use client";
 
-import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import { useEditorStore } from "@/editor/editorStore";
 import { useProjectStore } from "@/editor/projectStore";
 import { evaluate } from "@/engine/evaluator";
@@ -10,6 +16,7 @@ import {
   computeResizedGeometry,
   getElementSize,
   TEXT_HEIGHT_FACTOR,
+  transformLocalPoint,
   type ResizedGeometry,
   type Size,
 } from "@/lib/elementTransform";
@@ -80,6 +87,13 @@ export default function CanvasPlaceholder() {
   const playheadMs = useEditorStore((s) => s.playheadMs);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const [drag, setDrag] = useState<DragState>(null);
+  const dragRef = useRef<DragState>(null);
+  const viewRef = useRef(view);
+  const playheadRef = useRef(playheadMs);
+  useEffect(() => {
+    viewRef.current = view;
+    playheadRef.current = playheadMs;
+  }, [view, playheadMs]);
 
   const canvasWidth = project.canvas.width;
   const canvasHeight = project.canvas.height;
@@ -139,110 +153,43 @@ export default function CanvasPlaceholder() {
     ? getElementSize(selectedDisplay)
     : undefined;
 
-  function clientToScreen(event: ReactPointerEvent): Point {
-    const rect = surfaceRef.current?.getBoundingClientRect();
-    return {
-      x: event.clientX - (rect?.left ?? 0),
-      y: event.clientY - (rect?.top ?? 0),
-    };
-  }
+  const clientToScreen = useCallback(
+    (clientX: number, clientY: number): Point => {
+      const rect = surfaceRef.current?.getBoundingClientRect();
+      return {
+        x: clientX - (rect?.left ?? 0),
+        y: clientY - (rect?.top ?? 0),
+      };
+    },
+    [],
+  );
 
-  function capturePointer(event: ReactPointerEvent): void {
-    try {
-      (event.currentTarget as Element).setPointerCapture(event.pointerId);
-    } catch {
-      // jsdom does not implement pointer capture; tests dispatch events
-      // directly on the surface, so the drag still works there.
-    }
-  }
-
-  function handlePointerDown(event: ReactPointerEvent<HTMLDivElement>): void {
-    const target = event.target as Element;
-    const scenePoint = screenToScene(clientToScreen(event), view);
-
-    const resizeId = target
-      .closest("[data-resize-handle]")
-      ?.getAttribute("data-resize-handle");
-    if (resizeId) {
-      const element = project.elements.find((el) => el.id === resizeId);
-      if (element) {
-        const evaluated = evaluate(project, playheadMs).elements.find(
-          (el) => el.id === element.id,
-        );
-        setDrag({
-          kind: "resize",
-          id: element.id,
-          startScene: scenePoint,
-          baseSize: getElementSize(element),
-          baseTransform: evaluated
-            ? { ...evaluated.transform }
-            : { ...element.transform },
-          currentScene: scenePoint,
-        });
-        capturePointer(event);
+  const commitDrag = useCallback(
+    (activeDrag: NonNullable<DragState>): void => {
+      const latestProject = useProjectStore.getState().project;
+      const latestPlayheadMs = playheadRef.current;
+      if (activeDrag.kind === "move") {
+        const dx = activeDrag.currentScene.x - activeDrag.startScene.x;
+        const dy = activeDrag.currentScene.y - activeDrag.startScene.y;
+        // A click-select without movement must not commit (and must not create
+        // a keyframe on an already-animated property).
+        if (dx !== 0 || dy !== 0) {
+          const timeMs = Math.round(latestPlayheadMs);
+          setAnimatableValue(activeDrag.id, "x", activeDrag.base.x + dx, timeMs);
+          setAnimatableValue(activeDrag.id, "y", activeDrag.base.y + dy, timeMs);
+        }
         return;
       }
-    }
-
-    const elementId = target
-      .closest("[data-element-id]")
-      ?.getAttribute("data-element-id");
-    if (elementId) {
-      const element = project.elements.find((el) => el.id === elementId);
-      select(elementId);
+      const resized = committedResize(activeDrag);
+      const element = latestProject.elements.find(
+        (el) => el.id === activeDrag.id,
+      );
       if (element) {
-        // The drag starts from the value currently on screen (the evaluated
-        // value at the playhead), not the masked base transform.
-        const evaluated = evaluate(project, playheadMs).elements.find(
-          (el) => el.id === element.id,
-        );
-        setDrag({
-          kind: "move",
-          id: element.id,
-          startScene: scenePoint,
-          base: evaluated
-            ? { ...evaluated.transform }
-            : { ...element.transform },
-          currentScene: scenePoint,
-        });
-        capturePointer(event);
-      }
-      return;
-    }
-
-    select(null);
-  }
-
-  function handlePointerMove(event: ReactPointerEvent<HTMLDivElement>): void {
-    if (!drag) {
-      return;
-    }
-    setDrag({ ...drag, currentScene: screenToScene(clientToScreen(event), view) });
-  }
-
-  function handlePointerUp(): void {
-    if (!drag) {
-      return;
-    }
-    if (drag.kind === "move") {
-      const dx = drag.currentScene.x - drag.startScene.x;
-      const dy = drag.currentScene.y - drag.startScene.y;
-      // A click-select without movement must not commit (and must not create
-      // a keyframe on an already-animated property).
-      if (dx !== 0 || dy !== 0) {
-        const timeMs = Math.round(playheadMs);
-        setAnimatableValue(drag.id, "x", drag.base.x + dx, timeMs);
-        setAnimatableValue(drag.id, "y", drag.base.y + dy, timeMs);
-      }
-    } else {
-      const resized = committedResize(drag);
-      const element = project.elements.find((el) => el.id === drag.id);
-      if (element) {
-        const timeMs = Math.round(playheadMs);
-        if (resized.x !== drag.baseTransform.x) {
+        const timeMs = Math.round(latestPlayheadMs);
+        if (resized.x !== activeDrag.baseTransform.x) {
           setAnimatableValue(element.id, "x", resized.x, timeMs);
         }
-        if (resized.y !== drag.baseTransform.y) {
+        if (resized.y !== activeDrag.baseTransform.y) {
           setAnimatableValue(element.id, "y", resized.y, timeMs);
         }
         switch (element.type) {
@@ -265,8 +212,115 @@ export default function CanvasPlaceholder() {
             break;
         }
       }
+    },
+    [setAnimatableValue, updateElement],
+  );
+
+  const isDragging = drag !== null;
+
+  useEffect(() => {
+    if (!isDragging) {
+      return;
     }
-    setDrag(null);
+    const handleWindowPointerMove = (event: PointerEvent): void => {
+      const current = dragRef.current;
+      if (!current) {
+        return;
+      }
+      const next: DragState = {
+        ...current,
+        currentScene: screenToScene(
+          clientToScreen(event.clientX, event.clientY),
+          viewRef.current,
+        ),
+      };
+      dragRef.current = next;
+      setDrag(next);
+    };
+    const handleWindowPointerUp = (): void => {
+      const current = dragRef.current;
+      if (!current) {
+        return;
+      }
+      dragRef.current = null;
+      setDrag(null);
+      commitDrag(current);
+    };
+    const handleWindowPointerCancel = (): void => {
+      dragRef.current = null;
+      setDrag(null);
+    };
+    window.addEventListener("pointermove", handleWindowPointerMove);
+    window.addEventListener("pointerup", handleWindowPointerUp);
+    window.addEventListener("pointercancel", handleWindowPointerCancel);
+    return () => {
+      window.removeEventListener("pointermove", handleWindowPointerMove);
+      window.removeEventListener("pointerup", handleWindowPointerUp);
+      window.removeEventListener("pointercancel", handleWindowPointerCancel);
+    };
+  }, [isDragging, clientToScreen, commitDrag]);
+
+  function handlePointerDown(event: ReactPointerEvent<HTMLDivElement>): void {
+    const target = event.target as Element;
+    const scenePoint = screenToScene(
+      clientToScreen(event.clientX, event.clientY),
+      view,
+    );
+    const latestProject = useProjectStore.getState().project;
+
+    const resizeId = target
+      .closest("[data-resize-handle]")
+      ?.getAttribute("data-resize-handle");
+    if (resizeId) {
+      const element = latestProject.elements.find((el) => el.id === resizeId);
+      if (element) {
+        const evaluated = evaluate(latestProject, playheadMs).elements.find(
+          (el) => el.id === element.id,
+        );
+        const nextDrag: DragState = {
+          kind: "resize",
+          id: element.id,
+          startScene: scenePoint,
+          baseSize: getElementSize(element),
+          baseTransform: evaluated
+            ? { ...evaluated.transform }
+            : { ...element.transform },
+          currentScene: scenePoint,
+        };
+        dragRef.current = nextDrag;
+        setDrag(nextDrag);
+        return;
+      }
+    }
+
+    const elementId = target
+      .closest("[data-element-id]")
+      ?.getAttribute("data-element-id");
+    if (elementId) {
+      const element = latestProject.elements.find((el) => el.id === elementId);
+      select(elementId);
+      if (element) {
+        // The drag starts from the value currently on screen (the evaluated
+        // value at the playhead), not the masked base transform.
+        const evaluated = evaluate(latestProject, playheadMs).elements.find(
+          (el) => el.id === element.id,
+        );
+        const nextDrag: DragState = {
+          kind: "move",
+          id: element.id,
+          startScene: scenePoint,
+          base: evaluated
+            ? { ...evaluated.transform }
+            : { ...element.transform },
+          currentScene: scenePoint,
+        };
+        dragRef.current = nextDrag;
+        setDrag(nextDrag);
+      }
+      return;
+    }
+
+    select(null);
   }
 
   return (
@@ -299,11 +353,9 @@ export default function CanvasPlaceholder() {
           <div
             ref={surfaceRef}
             data-testid="canvas-surface"
-            className="relative mx-auto shrink-0 [&>svg]:block"
+            className="relative mx-auto shrink-0 select-none [&>svg]:block"
             style={{ width: canvasWidth, height: canvasHeight }}
             onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
           >
             <SceneRenderer project={displayProject} scene={displayScene} />
             {selectedDisplay && selectedSceneElement && selectedSize ? (
@@ -323,6 +375,7 @@ export default function CanvasPlaceholder() {
                 >
                   <rect
                     data-testid="selection-box"
+                    vectorEffect="non-scaling-stroke"
                     x={0}
                     y={0}
                     width={selectedSize.width}
@@ -331,16 +384,30 @@ export default function CanvasPlaceholder() {
                     stroke="#38bdf8"
                     strokeWidth={1.5}
                   />
-                  <rect
-                    x={selectedSize.width - 4}
-                    y={selectedSize.height - 4}
-                    width={8}
-                    height={8}
-                    fill="#38bdf8"
-                    className="pointer-events-auto cursor-nwse-resize"
-                    data-resize-handle={selectedDisplay.id}
-                  />
                 </g>
+                {(() => {
+                  const handleCenter = transformLocalPoint(
+                    selectedSceneElement.transform,
+                    selectedSize,
+                    { x: selectedSize.width, y: selectedSize.height },
+                  );
+                  return (
+                    <rect
+                      x={handleCenter.x - 4}
+                      y={handleCenter.y - 4}
+                      width={8}
+                      height={8}
+                      transform={
+                        selectedSceneElement.transform.rotation !== 0
+                          ? `rotate(${selectedSceneElement.transform.rotation} ${handleCenter.x} ${handleCenter.y})`
+                          : undefined
+                      }
+                      fill="#38bdf8"
+                      className="pointer-events-auto cursor-nwse-resize"
+                      data-resize-handle={selectedDisplay.id}
+                    />
+                  );
+                })()}
               </svg>
             ) : null}
           </div>

@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import CanvasPlaceholder from "./CanvasPlaceholder";
 import { useEditorStore } from "@/editor/editorStore";
 import { useProjectStore } from "@/editor/projectStore";
+import { transformLocalPoint } from "@/lib/elementTransform";
 import {
   createElement,
   createKeyframe,
@@ -385,8 +386,21 @@ describe("CanvasPlaceholder — viewport scroll & selection overlay transforms",
       expect(selectionBox.getAttribute("height")).toBe("80");
 
       const handle = document.querySelector(`[data-resize-handle="${rect.id}"]`);
-      expect(handle?.getAttribute("x")).toBe("116");
-      expect(handle?.getAttribute("y")).toBe("76");
+      const expectedCenter = transformLocalPoint(
+        rect.transform,
+        { width: 120, height: 80 },
+        { x: 120, y: 80 },
+      );
+      expect(Number(handle?.getAttribute("x"))).toBeCloseTo(
+        expectedCenter.x - 4,
+        9,
+      );
+      expect(Number(handle?.getAttribute("y"))).toBeCloseTo(
+        expectedCenter.y - 4,
+        9,
+      );
+      expect(handle?.getAttribute("width")).toBe("8");
+      expect(handle?.getAttribute("height")).toBe("8");
       unmount();
     }
   });
@@ -446,5 +460,128 @@ describe("CanvasPlaceholder — viewport scroll & selection overlay transforms",
       expect(multiStep.transform.x).toBeCloseTo(singleStep.transform.x, 9);
       expect(multiStep.transform.y).toBeCloseTo(singleStep.transform.y, 9);
     }
+  });
+
+  it("marks canvas-surface with select-none and supports multi-step text dragging", () => {
+    const text = createElement("text", {
+      name: "Title",
+      text: "Drag me",
+      transform: { x: 100, y: 260, rotation: 0, scaleX: 1, scaleY: 1 },
+    });
+    resetStores(createProject({ elements: [text] }));
+    render(<CanvasPlaceholder />);
+
+    expect(surface().className).toContain("select-none");
+
+    pointer("pointerdown", elementNode(text.id), 110, 270);
+    pointer("pointermove", surface(), 125, 275);
+    pointer("pointermove", surface(), 140, 282);
+    pointer("pointermove", surface(), 160, 290);
+    pointer("pointerup", window as unknown as Element, 0, 0);
+
+    const updated = useProjectStore.getState().project.elements[0];
+    expect(updated.transform.x).toBe(150);
+    expect(updated.transform.y).toBe(280);
+  });
+
+  it("commits resize on window pointerup and cleans up on pointercancel", () => {
+    const project = makeProject();
+    resetStores(project);
+    const [rect] = project.elements;
+    useEditorStore.setState({ selectedElementId: rect.id });
+    render(<CanvasPlaceholder />);
+
+    // Cancel drag -> no commit.
+    pointer(
+      "pointerdown",
+      document.querySelector(`[data-resize-handle="${rect.id}"]`) as Element,
+      200,
+      150,
+    );
+    pointer("pointermove", window as unknown as Element, 250, 200);
+    fireEvent(window, new MouseEvent("pointercancel", { bubbles: true }));
+    expect(useProjectStore.getState().project.elements[0]).toMatchObject({
+      width: 100,
+      height: 100,
+    });
+
+    // Resize and dispatch pointerup on window (outside canvas) -> commits.
+    pointer(
+      "pointerdown",
+      document.querySelector(`[data-resize-handle="${rect.id}"]`) as Element,
+      200,
+      150,
+    );
+    pointer("pointermove", window as unknown as Element, 240, 170);
+    pointer("pointerup", window as unknown as Element, 0, 0);
+    expect(useProjectStore.getState().project.elements[0]).toMatchObject({
+      width: 140,
+      height: 120,
+    });
+  });
+
+  it("uses committed 1x1 dimensions on consecutive resize after minimum-size clamp", () => {
+    const rect = createElement("rect", {
+      width: 100,
+      height: 100,
+      transform: { x: 130, y: 115, rotation: 0, scaleX: 1, scaleY: 1 },
+    });
+    resetStores(createProject({ elements: [rect] }));
+    useEditorStore.setState({ selectedElementId: rect.id });
+    render(<CanvasPlaceholder />);
+
+    // First resize: (-200, -200) with pointerup on window -> clamps to 1x1.
+    pointer(
+      "pointerdown",
+      document.querySelector(`[data-resize-handle="${rect.id}"]`) as Element,
+      230,
+      215,
+    );
+    pointer("pointermove", window as unknown as Element, 30, 15);
+    pointer("pointerup", window as unknown as Element, 0, 0);
+    expect(useProjectStore.getState().project.elements[0]).toMatchObject({
+      width: 1,
+      height: 1,
+    });
+
+    // Second resize: (+99, +99) -> 100x100 (not 199x199).
+    pointer(
+      "pointerdown",
+      document.querySelector(`[data-resize-handle="${rect.id}"]`) as Element,
+      131,
+      116,
+    );
+    pointer("pointermove", window as unknown as Element, 230, 215);
+    pointer("pointerup", window as unknown as Element, 0, 0);
+    expect(useProjectStore.getState().project.elements[0]).toMatchObject({
+      width: 100,
+      height: 100,
+    });
+  });
+
+  it("keeps resize handle 8x8 and height-resizable when scaleX is zero", () => {
+    const rect = createElement("rect", {
+      width: 100,
+      height: 100,
+      transform: { x: 100, y: 100, rotation: 0, scaleX: 0, scaleY: 1 },
+    });
+    resetStores(createProject({ elements: [rect] }));
+    useEditorStore.setState({ selectedElementId: rect.id });
+    render(<CanvasPlaceholder />);
+
+    const handle = document.querySelector(`[data-resize-handle="${rect.id}"]`);
+    expect(handle).not.toBeNull();
+    expect(handle?.getAttribute("width")).toBe("8");
+    expect(handle?.getAttribute("height")).toBe("8");
+    // At scaleX=0, center x = 100 + 50 = 150, bottom y = 200 -> x=146, y=196.
+    expect(Number(handle?.getAttribute("x"))).toBeCloseTo(146, 9);
+    expect(Number(handle?.getAttribute("y"))).toBeCloseTo(196, 9);
+
+    pointer("pointerdown", handle as Element, 150, 200);
+    pointer("pointermove", window as unknown as Element, 190, 220);
+    pointer("pointerup", window as unknown as Element, 0, 0);
+
+    const updated = useProjectStore.getState().project.elements[0];
+    expect(updated).toMatchObject({ width: 100, height: 120 });
   });
 });
