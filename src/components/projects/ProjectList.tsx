@@ -1,16 +1,22 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   createProjectRepository,
   type ProjectRepository,
 } from "@/persistence/projectRepository";
+import { importProjectFromJson } from "@/persistence/projectImport";
 import { createProject } from "@/project/defaults";
+import { serializeProjectJson } from "@/project/json";
 import { createId } from "@/lib/id";
 import type { Project } from "@/project/model";
 import { useProjectStore } from "@/editor/projectStore";
+import {
+  downloadTextFile,
+  jsonDownloadFilename,
+} from "@/components/editor/exportActions";
 
 /**
  * Landing project list (T14): open/rename/duplicate/delete projects through
@@ -23,6 +29,22 @@ import { useProjectStore } from "@/editor/projectStore";
  */
 
 const defaultRepository = createProjectRepository();
+
+async function readFileText(file: File): Promise<string> {
+  if (typeof file.text === "function") {
+    return file.text();
+  }
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      resolve(typeof reader.result === "string" ? reader.result : "");
+    };
+    reader.onerror = () => {
+      reject(new Error("Could not read file", { cause: reader.error }));
+    };
+    reader.readAsText(file);
+  });
+}
 
 interface ProjectListProps {
   /** Test injection point; defaults to the real IndexedDB repository. */
@@ -43,6 +65,9 @@ export default function ProjectList({ repository: repositoryProp }: ProjectListP
   } | null>(null);
   const [creating, setCreating] = useState(false);
   const creatingRef = useRef(false);
+  const [importing, setImporting] = useState(false);
+  const importingRef = useRef(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const busyIdsRef = useRef<Set<string>>(new Set());
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -175,6 +200,49 @@ export default function ProjectList({ repository: repositoryProp }: ProjectListP
     }
   }
 
+  function exportJson(project: Project): void {
+    setActionError(null);
+    try {
+      downloadTextFile(
+        jsonDownloadFilename(project.name),
+        serializeProjectJson(project),
+        "application/json",
+      );
+    } catch (cause) {
+      setActionError({
+        title: "Failed to export project",
+        message: cause instanceof Error ? cause.message : "Unknown error",
+      });
+    }
+  }
+
+  async function handleImportFile(
+    event: ChangeEvent<HTMLInputElement>,
+  ): Promise<void> {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file || importingRef.current) {
+      return;
+    }
+    importingRef.current = true;
+    setImporting(true);
+    setActionError(null);
+    try {
+      const text = await readFileText(file);
+      await importProjectFromJson(text, repository);
+      await load();
+    } catch (cause) {
+      setActionError({
+        title: "Failed to import project",
+        message: cause instanceof Error ? cause.message : "Unknown error",
+      });
+    } finally {
+      importingRef.current = false;
+      setImporting(false);
+    }
+  }
+
   async function remove(project: Project): Promise<void> {
     if (!beginProjectAction(project.id)) {
       return;
@@ -210,17 +278,41 @@ export default function ProjectList({ repository: repositoryProp }: ProjectListP
             Your motion design projects
           </p>
         </div>
-        <button
-          type="button"
-          aria-label="Create project"
-          onClick={() => {
-            void createProjectAndOpen();
-          }}
-          disabled={creating}
-          className="rounded-md bg-sky-500/90 px-3 py-1.5 text-xs font-medium text-neutral-950 hover:bg-sky-400 disabled:opacity-60 focus:outline-none focus-visible:ring-1 focus-visible:ring-sky-400"
-        >
-          New project
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".json,application/json"
+            aria-label="Import project JSON file"
+            data-testid="import-json-input"
+            className="hidden"
+            onChange={(event) => {
+              void handleImportFile(event);
+            }}
+          />
+          <button
+            type="button"
+            aria-label="Import project JSON"
+            disabled={importing}
+            onClick={() => {
+              fileInputRef.current?.click();
+            }}
+            className="rounded-md border border-neutral-700 px-3 py-1.5 text-xs font-medium text-neutral-200 hover:bg-neutral-800 disabled:opacity-60 focus:outline-none focus-visible:ring-1 focus-visible:ring-sky-400"
+          >
+            {importing ? "Importing\u2026" : "Import JSON"}
+          </button>
+          <button
+            type="button"
+            aria-label="Create project"
+            onClick={() => {
+              void createProjectAndOpen();
+            }}
+            disabled={creating}
+            className="rounded-md bg-sky-500/90 px-3 py-1.5 text-xs font-medium text-neutral-950 hover:bg-sky-400 disabled:opacity-60 focus:outline-none focus-visible:ring-1 focus-visible:ring-sky-400"
+          >
+            New project
+          </button>
+        </div>
       </div>
 
       {error === null && actionError !== null ? (
@@ -370,6 +462,17 @@ export default function ProjectList({ repository: repositoryProp }: ProjectListP
                     className="rounded-md px-2.5 py-1 text-xs font-medium text-neutral-200 hover:bg-neutral-800 disabled:opacity-60 focus:outline-none focus-visible:ring-1 focus-visible:ring-sky-400"
                   >
                     Duplicate
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Export ${project.name} as JSON`}
+                    disabled={isBusy}
+                    onClick={() => {
+                      exportJson(project);
+                    }}
+                    className="rounded-md px-2.5 py-1 text-xs font-medium text-neutral-200 hover:bg-neutral-800 disabled:opacity-60 focus:outline-none focus-visible:ring-1 focus-visible:ring-sky-400"
+                  >
+                    Export JSON
                   </button>
                   <button
                     type="button"

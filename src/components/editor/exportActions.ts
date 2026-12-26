@@ -25,6 +25,11 @@ export function cssDownloadFilename(projectName: string): string {
   return `${projectFilename(projectName)}.css`;
 }
 
+/** Full download filename for a project's JSON export. */
+export function jsonDownloadFilename(projectName: string): string {
+  return `${projectFilename(projectName)}.json`;
+}
+
 /**
  * Writes text to the clipboard via the browser Clipboard API. Resolves on
  * success; rejects with a descriptive error when the API is unavailable or

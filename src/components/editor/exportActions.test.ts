@@ -3,6 +3,7 @@ import {
   copyTextToClipboard,
   cssDownloadFilename,
   downloadTextFile,
+  jsonDownloadFilename,
   projectFilename,
 } from "./exportActions";
 
@@ -43,6 +44,11 @@ describe("projectFilename", () => {
   it("cssDownloadFilename appends the .css extension", () => {
     expect(cssDownloadFilename("My Project")).toBe("my-project.css");
     expect(cssDownloadFilename("///")).toBe("motionlab-export.css");
+  });
+
+  it("jsonDownloadFilename appends the .json extension", () => {
+    expect(jsonDownloadFilename("My Project")).toBe("my-project.json");
+    expect(jsonDownloadFilename("///")).toBe("motionlab-export.json");
   });
 });
 
@@ -140,6 +146,16 @@ describe("downloadTextFile", () => {
     expect(appended).toHaveLength(1);
     expect(appended[0]).toBe(clicks[0]);
     expect(document.body.contains(clicks[0])).toBe(false);
+  });
+
+  it("uses the provided MIME type (e.g. application/json)", () => {
+    const { createObjectURL, clicks } = stubDownloadApis();
+
+    downloadTextFile("my-project.json", '{"ok":true}', "application/json");
+
+    const blob = createObjectURL.mock.calls[0][0] as Blob;
+    expect(blob.type).toBe("application/json");
+    expect(clicks[0].download).toBe("my-project.json");
   });
 
   it("revokes the object URL even when the anchor click throws", () => {

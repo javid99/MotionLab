@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import "fake-indexeddb/auto";
 
@@ -12,9 +12,11 @@ import {
   createProjectRepository,
   type ProjectRepository,
 } from "@/persistence/projectRepository";
-import { createElement, createProject } from "@/project/defaults";
+import { createElement, createKeyframe, createProject } from "@/project/defaults";
+import { serializeProjectJson } from "@/project/json";
 import { useProjectStore } from "@/editor/projectStore";
 import type { Project } from "@/project/model";
+import * as exportActions from "@/components/editor/exportActions";
 
 /**
  * Integration tests: the real repository backed by fake-indexeddb, with a
@@ -307,6 +309,7 @@ describe("ProjectList — accessibility", () => {
       `Open ${project.name}`,
       `Rename ${project.name}`,
       `Duplicate ${project.name}`,
+      `Export ${project.name} as JSON`,
       `Delete ${project.name}`,
     ]) {
       expect(within(item).getByRole(name.startsWith("Open") ? "link" : "button", { name })).toBeInTheDocument();
@@ -483,5 +486,261 @@ describe("ProjectList — async error handling & concurrency guards", () => {
     fireEvent.click(screen.getByRole("button", { name: "Duplicate Recover" }));
     expect(await screen.findByText("Recover copy")).toBeInTheDocument();
     expect(screen.queryByTestId("projects-action-error")).toBeNull();
+  });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("ProjectList — JSON export and import", () => {
+  function makeJsonFile(content: string, name = "project.json"): File {
+    return new File([content], name, { type: "application/json" });
+  }
+
+  function makeRichProject(name: string): Project {
+    return createProject({
+      name,
+      elements: [
+        createElement("rect", {
+          name: "Box",
+          keyframes: [
+            createKeyframe("x", 0, 10, "linear"),
+            createKeyframe("x", 2000, 300, "ease-in-out"),
+          ],
+        }),
+        createElement("text", { name: "Label", text: "Hello" }),
+      ],
+    });
+  }
+
+  it("exports the complete project JSON with sanitized filename and MIME type without mutating it", async () => {
+    const { repository } = makeSetup();
+    const project = makeRichProject("My / Cool Project!");
+    const snapshot = structuredClone(project);
+    await seed(repository, [project]);
+    const downloadSpy = vi
+      .spyOn(exportActions, "downloadTextFile")
+      .mockImplementation(() => {});
+
+    render(<ProjectList repository={repository} />);
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: `Export ${project.name} as JSON`,
+      }),
+    );
+
+    expect(downloadSpy).toHaveBeenCalledTimes(1);
+    const [filename, content, mimeType] = downloadSpy.mock.calls[0];
+    expect(filename).toBe("my-cool-project.json");
+    expect(mimeType).toBe("application/json");
+    expect(JSON.parse(content)).toEqual(snapshot);
+    expect(project).toEqual(snapshot);
+  });
+
+  it("imports a valid JSON file preserving its non-colliding id and shows Open link", async () => {
+    const { repository, verify } = makeSetup();
+    const project = makeRichProject("Imported Hero");
+    render(<ProjectList repository={repository} />);
+    await screen.findByTestId("projects-empty");
+
+    const input = screen.getByTestId("import-json-input") as HTMLInputElement;
+    fireEvent.change(input, {
+      target: { files: [makeJsonFile(serializeProjectJson(project))] },
+    });
+
+    expect(await screen.findByText("Imported Hero")).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Open Imported Hero" }),
+    ).toHaveAttribute("href", `/editor?id=${project.id}`);
+    expect(JSON.stringify(await verify.get(project.id))).toBe(
+      JSON.stringify(project),
+    );
+    expect(input.value).toBe("");
+  });
+
+  it("supports export then import round-trip preserving full project data", async () => {
+    const sourceSetup = makeSetup();
+    const project = makeRichProject("Round Trip");
+    await seed(sourceSetup.repository, [project]);
+    let exportedText = "";
+    vi.spyOn(exportActions, "downloadTextFile").mockImplementation(
+      (_filename, text) => {
+        exportedText = text;
+      },
+    );
+
+    const { unmount } = render(<ProjectList repository={sourceSetup.repository} />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Export Round Trip as JSON" }),
+    );
+    unmount();
+
+    const targetSetup = makeSetup();
+    render(<ProjectList repository={targetSetup.repository} />);
+    await screen.findByTestId("projects-empty");
+
+    const input = screen.getByTestId("import-json-input") as HTMLInputElement;
+    fireEvent.change(input, {
+      target: { files: [makeJsonFile(exportedText, "round-trip.json")] },
+    });
+
+    expect(await screen.findByText("Round Trip")).toBeInTheDocument();
+    expect(JSON.stringify(await targetSetup.verify.get(project.id))).toBe(
+      JSON.stringify(project),
+    );
+  });
+
+  it("rejects malformed JSON with an alert, performs no write, clears input, and resets busy state", async () => {
+    const { repository, verify } = makeSetup();
+    const putSpy = vi.spyOn(repository, "put");
+    render(<ProjectList repository={repository} />);
+    await screen.findByTestId("projects-empty");
+
+    const input = screen.getByTestId("import-json-input") as HTMLInputElement;
+    fireEvent.change(input, {
+      target: { files: [makeJsonFile("{ invalid json", "broken.json")] },
+    });
+
+    const alert = await screen.findByTestId("projects-action-error");
+    expect(alert).toHaveTextContent("Failed to import project");
+    expect(alert).toHaveTextContent(/Invalid JSON file/);
+    expect(putSpy).not.toHaveBeenCalled();
+    expect(await verify.list()).toHaveLength(0);
+    expect(input.value).toBe("");
+    expect(
+      screen.getByRole("button", { name: "Import project JSON" }),
+    ).not.toBeDisabled();
+  });
+
+  it("rejects structurally invalid project JSON without writing to storage", async () => {
+    const { repository, verify } = makeSetup();
+    const putSpy = vi.spyOn(repository, "put");
+    render(<ProjectList repository={repository} />);
+    await screen.findByTestId("projects-empty");
+
+    const input = screen.getByTestId("import-json-input") as HTMLInputElement;
+    fireEvent.change(input, {
+      target: {
+        files: [makeJsonFile(JSON.stringify({ id: "", name: "Bad" }))],
+      },
+    });
+
+    const alert = await screen.findByTestId("projects-action-error");
+    expect(alert).toHaveTextContent("Failed to import project");
+    expect(alert).toHaveTextContent(/Invalid project/);
+    expect(putSpy).not.toHaveBeenCalled();
+    expect(await verify.list()).toHaveLength(0);
+  });
+
+  it("resolves id collision by minting a fresh UUID and allows importing the same file twice", async () => {
+    const { repository, verify } = makeSetup();
+    const project = makeRichProject("Colliding");
+    await seed(repository, [project]);
+    const serialized = serializeProjectJson(project);
+
+    render(<ProjectList repository={repository} />);
+    await screen.findByText("Colliding");
+
+    const input = screen.getByTestId("import-json-input") as HTMLInputElement;
+    fireEvent.change(input, {
+      target: { files: [makeJsonFile(serialized, "colliding.json")] },
+    });
+
+    await waitFor(async () => {
+      expect(await verify.list()).toHaveLength(2);
+    });
+    expect(input.value).toBe("");
+
+    // Selecting the exact same file again triggers a second collision-safe import.
+    fireEvent.change(input, {
+      target: { files: [makeJsonFile(serialized, "colliding.json")] },
+    });
+
+    await waitFor(async () => {
+      expect(await verify.list()).toHaveLength(3);
+    });
+    const all = await verify.list();
+    expect(new Set(all.map((p) => p.id)).size).toBe(3);
+    expect(JSON.stringify(await verify.get(project.id))).toBe(
+      JSON.stringify(project),
+    );
+  });
+
+  it("handles cancelled file selection gracefully", async () => {
+    const { repository } = makeSetup();
+    const putSpy = vi.spyOn(repository, "put");
+    render(<ProjectList repository={repository} />);
+    await screen.findByTestId("projects-empty");
+
+    const input = screen.getByTestId("import-json-input") as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [] } });
+
+    expect(putSpy).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("projects-action-error")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Import project JSON" }),
+    ).not.toBeDisabled();
+  });
+
+  it("handles repository write failure during import without losing existing projects", async () => {
+    const { repository } = makeSetup();
+    const existing = makeRichProject("Existing Safe");
+    await seed(repository, [existing]);
+    const failing: ProjectRepository = {
+      ...repository,
+      put: () => Promise.reject(new Error("storage unavailable")),
+    };
+    render(<ProjectList repository={failing} />);
+    await screen.findByText("Existing Safe");
+
+    const input = screen.getByTestId("import-json-input") as HTMLInputElement;
+    fireEvent.change(input, {
+      target: {
+        files: [makeJsonFile(serializeProjectJson(makeRichProject("Incoming")))],
+      },
+    });
+
+    const alert = await screen.findByTestId("projects-action-error");
+    expect(alert).toHaveTextContent("Failed to import project");
+    expect(alert).toHaveTextContent("storage unavailable");
+    expect(screen.getByText("Existing Safe")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Import project JSON" }),
+    ).not.toBeDisabled();
+  });
+
+  it("disables Import JSON while an import is in flight and re-enables on completion", async () => {
+    const { repository } = makeSetup();
+    const pendingPut = deferred<void>();
+    const tracked: ProjectRepository = {
+      ...repository,
+      put: async (p) => {
+        await pendingPut.promise;
+        return repository.put(p);
+      },
+    };
+    render(<ProjectList repository={tracked} />);
+    await screen.findByTestId("projects-empty");
+
+    const input = screen.getByTestId("import-json-input") as HTMLInputElement;
+    const importBtn = screen.getByRole("button", {
+      name: "Import project JSON",
+    });
+    fireEvent.change(input, {
+      target: {
+        files: [makeJsonFile(serializeProjectJson(makeRichProject("Slow")))],
+      },
+    });
+
+    await waitFor(() => {
+      expect(importBtn).toBeDisabled();
+    });
+    expect(importBtn).toHaveTextContent("Importing");
+
+    pendingPut.resolve();
+    expect(await screen.findByText("Slow")).toBeInTheDocument();
+    expect(importBtn).not.toBeDisabled();
+    expect(importBtn).toHaveTextContent("Import JSON");
   });
 });
