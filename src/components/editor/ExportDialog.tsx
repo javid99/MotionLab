@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { exportProjectCss } from "@/export/cssExporter";
 import { useProjectStore } from "@/editor/projectStore";
 import {
@@ -26,12 +26,36 @@ interface ExportDialogProps {
   onClose: () => void;
 }
 
+const FOCUSABLE_SELECTOR = [
+  "a[href]",
+  "button:not([disabled])",
+  "input:not([disabled])",
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  '[tabindex]:not([tabindex="-1"])',
+].join(", ");
+
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(
+    container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+  ).filter(
+    (el) =>
+      !el.hasAttribute("disabled") && el.getAttribute("aria-hidden") !== "true",
+  );
+}
+
 export default function ExportDialog({ open, onClose }: ExportDialogProps) {
   const project = useProjectStore((s) => s.project);
+  const titleId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">(
     "idle",
   );
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
   // Reset the copy feedback when the dialog reopens (state adjustment
   // during render for a prop change — the React-recommended pattern).
   const [wasOpen, setWasOpen] = useState(open);
@@ -59,17 +83,56 @@ export default function ExportDialog({ open, onClose }: ExportDialogProps) {
     if (!open) {
       return;
     }
+    const active = document.activeElement;
+    openerRef.current = active instanceof HTMLElement ? active : null;
     dialogRef.current?.focus();
+
     const handleKeyDown = (event: KeyboardEvent): void => {
       if (event.key === "Escape") {
-        onClose();
+        onCloseRef.current();
+        return;
+      }
+      if (event.key !== "Tab") {
+        return;
+      }
+      const dialog = dialogRef.current;
+      if (!dialog) {
+        return;
+      }
+      const focusables = getFocusableElements(dialog);
+      if (focusables.length === 0) {
+        event.preventDefault();
+        dialog.focus();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const current = document.activeElement;
+      if (event.shiftKey) {
+        if (
+          current === first ||
+          current === dialog ||
+          !dialog.contains(current)
+        ) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (current === last || !dialog.contains(current)) {
+        event.preventDefault();
+        first.focus();
       }
     };
+
     window.addEventListener("keydown", handleKeyDown);
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
+      const opener = openerRef.current;
+      openerRef.current = null;
+      if (opener && opener.isConnected && typeof opener.focus === "function") {
+        opener.focus();
+      }
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) {
     return null;
@@ -107,14 +170,14 @@ export default function ExportDialog({ open, onClose }: ExportDialogProps) {
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-label="Export CSS"
+        aria-labelledby={titleId}
         tabIndex={-1}
         data-testid="export-dialog"
         className="flex max-h-[80vh] w-full max-w-2xl flex-col rounded-lg border border-neutral-700 bg-neutral-900 shadow-xl focus:outline-none"
         onClick={(event) => event.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-neutral-800 px-4 py-2.5">
-          <h2 className="text-sm font-semibold text-neutral-100">
+          <h2 id={titleId} className="text-sm font-semibold text-neutral-100">
             Export CSS
           </h2>
           <button
@@ -143,7 +206,8 @@ export default function ExportDialog({ open, onClose }: ExportDialogProps) {
             <pre
               data-testid="export-preview"
               aria-label="CSS export preview"
-              className="m-4 min-h-0 flex-1 overflow-auto rounded-md border border-neutral-800 bg-neutral-950 p-3 text-xs leading-5 text-neutral-300"
+              tabIndex={0}
+              className="m-4 min-h-0 flex-1 overflow-auto rounded-md border border-neutral-800 bg-neutral-950 p-3 text-xs leading-5 text-neutral-300 focus:outline-none focus-visible:ring-1 focus-visible:ring-sky-400"
             >
               {exportResult.css}
             </pre>

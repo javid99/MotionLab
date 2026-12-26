@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import ExportDialog from "./ExportDialog";
@@ -249,5 +250,142 @@ describe("ExportDialog — large project export (100+ keyframes)", () => {
       exportProjectCss(project),
     );
     expect(elapsed).toBeLessThan(5000); // vitest default timeout; sync render
+  });
+});
+
+function DialogHarness() {
+  const [open, setOpen] = useState(false);
+  return (
+    <div>
+      <button type="button" onClick={() => setOpen(true)}>
+        Open export
+      </button>
+      <ExportDialog open={open} onClose={() => setOpen(false)} />
+    </div>
+  );
+}
+
+describe("ExportDialog — focus management and semantics", () => {
+  it("associates the dialog with its heading and makes the preview keyboard focusable", () => {
+    renderOpen();
+    const dialog = screen.getByRole("dialog", { name: "Export CSS" });
+    const heading = screen.getByRole("heading", { name: "Export CSS" });
+    const preview = screen.getByTestId("export-preview");
+
+    expect(dialog).toHaveAttribute("aria-modal", "true");
+    expect(heading.id).not.toBe("");
+    expect(dialog).toHaveAttribute("aria-labelledby", heading.id);
+    expect(preview).toHaveAttribute("tabindex", "0");
+    expect(preview.tabIndex).toBe(0);
+  });
+
+  it("traps forward Tab from the last focusable element back to the first", () => {
+    render(
+      <div>
+        <button type="button">Background action</button>
+        <ExportDialog open onClose={() => {}} />
+      </div>,
+    );
+    const closeButton = screen.getByRole("button", { name: "Close export dialog" });
+    const downloadButton = screen.getByRole("button", { name: "Download CSS file" });
+    const backgroundButton = screen.getByRole("button", { name: "Background action" });
+
+    downloadButton.focus();
+    expect(downloadButton).toHaveFocus();
+
+    fireEvent.keyDown(window, { key: "Tab" });
+
+    expect(closeButton).toHaveFocus();
+    expect(backgroundButton).not.toHaveFocus();
+  });
+
+  it("traps reverse Shift+Tab from the first focusable element or dialog container to the last", () => {
+    render(
+      <div>
+        <button type="button">Background action</button>
+        <ExportDialog open onClose={() => {}} />
+      </div>,
+    );
+    const dialog = screen.getByRole("dialog", { name: "Export CSS" });
+    const closeButton = screen.getByRole("button", { name: "Close export dialog" });
+    const downloadButton = screen.getByRole("button", { name: "Download CSS file" });
+    const backgroundButton = screen.getByRole("button", { name: "Background action" });
+
+    closeButton.focus();
+    fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+    expect(downloadButton).toHaveFocus();
+    expect(backgroundButton).not.toHaveFocus();
+
+    dialog.focus();
+    fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+    expect(downloadButton).toHaveFocus();
+  });
+
+  it("keeps focus on the dialog without throwing when it has no focusable descendants", () => {
+    renderOpen();
+    const dialog = screen.getByRole("dialog", { name: "Export CSS" });
+    const preview = screen.getByTestId("export-preview");
+    preview.removeAttribute("tabindex");
+    for (const button of dialog.querySelectorAll("button")) {
+      button.disabled = true;
+    }
+
+    dialog.focus();
+    expect(() => {
+      fireEvent.keyDown(window, { key: "Tab" });
+    }).not.toThrow();
+    expect(dialog).toHaveFocus();
+  });
+
+  it("captures the trigger on open and restores focus on Escape, Close button, and backdrop click", () => {
+    render(<DialogHarness />);
+    const trigger = screen.getByRole("button", { name: "Open export" });
+
+    // Close via Escape
+    trigger.focus();
+    fireEvent.click(trigger);
+    expect(screen.getByRole("dialog", { name: "Export CSS" })).toHaveFocus();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("export-dialog")).toBeNull();
+    expect(trigger).toHaveFocus();
+
+    // Close via Close button
+    fireEvent.click(trigger);
+    expect(screen.getByRole("dialog", { name: "Export CSS" })).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "Close export dialog" }));
+    expect(screen.queryByTestId("export-dialog")).toBeNull();
+    expect(trigger).toHaveFocus();
+
+    // Close via backdrop click
+    fireEvent.click(trigger);
+    expect(screen.getByRole("dialog", { name: "Export CSS" })).toHaveFocus();
+    fireEvent.click(screen.getByTestId("export-backdrop"));
+    expect(screen.queryByTestId("export-dialog")).toBeNull();
+    expect(trigger).toHaveFocus();
+  });
+
+  it("does not throw if the trigger element is disconnected before closing", () => {
+    render(<DialogHarness />);
+    const trigger = screen.getByRole("button", { name: "Open export" });
+
+    trigger.focus();
+    fireEvent.click(trigger);
+    expect(screen.getByRole("dialog", { name: "Export CSS" })).toHaveFocus();
+
+    trigger.remove();
+    expect(() => {
+      fireEvent.keyDown(window, { key: "Escape" });
+    }).not.toThrow();
+    expect(screen.queryByTestId("export-dialog")).toBeNull();
+  });
+
+  it("does not steal focus back to the dialog container on unrelated re-renders", () => {
+    const { rerender } = render(<ExportDialog open onClose={() => {}} />);
+    const copyButton = screen.getByRole("button", { name: "Copy CSS to clipboard" });
+    copyButton.focus();
+    expect(copyButton).toHaveFocus();
+
+    rerender(<ExportDialog open onClose={() => {}} />);
+    expect(copyButton).toHaveFocus();
   });
 });
